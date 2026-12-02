@@ -1,0 +1,588 @@
+"""TV Control Remote platform.
+
+本模块实现了 hisense_home 集成的遥控器平台（Remote Platform）：
+  - TVRemote：HA RemoteEntity 实体，对接 mqtt.TVMQTTClient，将连接状态映射
+    为实体 available 属性，并对外提供 send_command 服务接口。
+
+MQTT 连接能力（TLS、连接参数、订阅、断连检测）由 mqtt.py 提供，
+本模块只负责实体生命周期与重连策略。
+
+连接状态流转：
+  初始 offline → async_added_to_hass 触发后台连接 → 连接成功 online
+  → 消息监听器检测到断连 → offline → 周期重连直到恢复 online
+"""
+import asyncio
+import logging
+
+from homeassistant.components.remote import RemoteEntity, RemoteEntityFeature
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import (
+    APP_LIST_POLL_INTERVAL,
+    APP_LIST_TIMEOUT,
+    CONF_ADD_TO_DASHBOARD,
+    CONF_DASHBOARD_ID,
+    CONF_DEVICE_ID,
+    CONF_HOST,
+    CONF_MQTT_PASSWORD,
+    CONF_MQTT_USERNAME,
+    CONF_NEW_VIEW_PATH,
+    CONF_NEW_VIEW_TITLE,
+    CONF_VIEW_PATH,
+    DOMAIN,
+    KEY_POWER,
+    MQTT_RECONNECT_INTERVAL,
+)
+from .apps import AppListManager
+from .dashboard import async_create_remote_dashboard_card, async_delete_remote_dashboard_card
+from .discovery import async_find_homelink_host
+from .mqtt import TVMQTTClient
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """HA 平台入口：为每个配置项创建一个 TVRemote 实体.
+
+    HA 在加载 remote 平台时调用此函数，从 hass.data 取出已由
+    config_flow 写入的配置数据，构造 TVRemote 并注册到 HA 实体注册表。
+    """
+    data = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([TVRemote(entry, data)])
+
+
+class TVRemote(RemoteEntity):
+    """HA RemoteEntity：代表一台通过 MQTT 控制的智能电视.
+
+    职责：
+      - 管理 TVMQTTClient 的生命周期（创建 / 连接 / 断开）。
+      - 将 MQTT 连接状态映射为 HA 实体的 available 属性，
+        available=True 对应 online，False 对应 offline。
+      - 对外暴露 send_command 服务，将按键名称通过 MQTT 发送给电视。
+      - 维护周期性重连后台 Task，在连接断开后自动恢复。
+
+    状态机：
+      offline(初始) → 后台连接 → online
+                ↑                    |
+                └── 断连回调 ← 消息监听器检测到断连
+      重连 Task 持续尝试 connect，成功后回到 online。
+    """
+
+    # 实体名称从 entry.title 读取，遵循 HA 命名规范
+    _attr_has_entity_name = True
+    # 不支持 turn_on（硬件限制：无法远程开机），turn_off 发送 KEY_POWER
+    _attr_supported_features = RemoteEntityFeature(0)
+
+    def __init__(self, entry: ConfigEntry, data: dict) -> None:
+        """初始化 TV 遥控器实体.
+
+        Args:
+            entry: HA 配置项，提供 entry_id、title 等元信息。
+            data:  由 config_flow 填充的运行时数据字典，包含主机、端口、
+                   MQTT 认证信息、command_topic 等。
+        """
+        self._entry = entry
+        self._device_id = data[CONF_DEVICE_ID]
+        # command_topic：发送按键指令的 MQTT Topic，由 config_flow 在配对时确定
+        self._command_topic = data["command_topic"]
+        # 应用列表管理器由 __init__.py 创建，与 remote 共用同一条 MQTT 连接
+        self._app_manager: AppListManager | None = data.get("app_manager")
+
+        # ── 创建 MQTT 客户端 ──
+        # 认证信息由用户在 config_flow 中输入 PIN 码后派生，固定使用 TLS 加密
+        host = data[CONF_HOST]
+        port = data["port"]
+        mqtt_username = data[CONF_MQTT_USERNAME]
+        mqtt_password = data[CONF_MQTT_PASSWORD]
+        self._mqtt_client = TVMQTTClient(
+            host, port, self._device_id,
+            mqtt_username, mqtt_password,
+            # 断连回调：连接丢失时通知本实体更新状态并启动重连
+            on_disconnected=self._on_mqtt_disconnected,
+            # 消息回调：把电视回推的应用列表交给 AppListManager 解析缓存
+            on_message=(
+                self._app_manager.async_handle_message
+                if self._app_manager is not None
+                else None
+            ),
+        )
+        if self._app_manager is not None:
+            # 注入发布通道，让管理器能发 getapps / launchapp
+            self._app_manager.set_publisher(self._mqtt_client.publish)
+
+        # ── HA 实体属性 ──
+        self._attr_name = entry.title          # 实体显示名称
+        self._attr_unique_id = f"{DOMAIN}_{self._device_id}"  # 全局唯一 ID
+        self._attr_available = False           # 初始为离线，连接成功后由 _set_available 更新
+
+        # 周期重连后台 Task 的引用，None 表示当前无重连任务在运行
+        self._reconnect_task: asyncio.Task | None = None
+        # 用于唤醒重连循环的事件，断开或 broker 恢复时 set，让循环立即重试
+        self._reconnect_event: asyncio.Event | None = None
+        # 应用列表轮询 Task 的引用（电视端增删应用不会主动推送，靠定时补拉）
+        self._apps_poll_task: asyncio.Task | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """实体注册到 HA 后的初始化钩子.
+
+        HA 完成实体注册后调用此方法，适合在此发起网络连接。
+
+        关键设计：使用 hass.loop.create_task 而非 hass.async_create_task。
+          - hass.async_create_task 创建的 Task 会被 HA 启动流程追踪，
+            HA 会等待所有追踪 Task 完成后才进入下一启动阶段。
+          - TLS 握手 + MQTT 连接可能耗时数秒（电视未开机时甚至会超时），
+            若使用 async_create_task，会阻塞整个 HA 启动流程。
+          - 使用 loop.create_task 创建"游离 Task"，HA 不追踪它，
+            连接过程完全在后台进行，不影响 HA 启动速度。
+        """
+        # 将实体引用存入 hass.data，__init__.py 中的服务处理函数通过此引用调用 send_command
+        self.hass.data[DOMAIN][self._entry.entry_id]["entity"] = self
+
+        # 后台启动连接，不阻塞 HA 启动流程（见上方设计说明）
+        self.hass.loop.create_task(self._async_connect())
+
+        # 应用列表定时补拉：电视端新增/卸载应用不会通知 HA，只能轮询
+        self._start_apps_poll_task()
+
+        # 绑定成功后自动在默认仪表盘创建遥控器卡片（仅首次）
+        self.hass.loop.create_task(self._async_ensure_dashboard_card())
+
+    async def _async_connect(self) -> None:
+        """后台连接 MQTT Broker 的协程.
+
+        连接成功：更新实体为 online。
+        连接失败：更新为 offline 并启动周期重连 Task，
+                  等待 MQTT_RECONNECT_INTERVAL 秒后重试。
+        """
+        connected = await self._try_connect()
+
+        if connected:
+            _LOGGER.info(
+                "Connected to TV MQTT broker at %s:%s for %s",
+                self._mqtt_client._host, self._mqtt_client._port, self._device_id,
+            )
+            self._set_available(True)
+            # 建连后主动拉一次应用列表（拿不到只影响展示，不影响遥控）
+            self.hass.loop.create_task(self._async_request_apps())
+        else:
+            _LOGGER.warning(
+                "Failed to connect to TV MQTT broker at %s:%s for %s, will retry in %ss",
+                self._mqtt_client._host, self._mqtt_client._port,
+                self._device_id, MQTT_RECONNECT_INTERVAL,
+            )
+            self._set_available(False)
+            # 连接失败，启动后台重连循环
+            self._start_reconnect_task()
+
+    async def _async_request_apps(self) -> None:
+        """建连/重连成功后主动请求一次应用列表.
+
+        由 loop.create_task 驱动，不阻塞实体就绪；失败仅记日志。
+        """
+        if self._app_manager is None:
+            return
+        await self._app_manager.async_request_apps()
+
+    # ────────────────────────── 应用列表轮询 ──────────────────────────
+
+    def _start_apps_poll_task(self) -> None:
+        """启动应用列表轮询 Task（幂等，重复调用不会创建多个）."""
+        if self._app_manager is None:
+            return
+        if self._apps_poll_task and not self._apps_poll_task.done():
+            return
+        self._apps_poll_task = self.hass.loop.create_task(
+            self._async_apps_poll_loop()
+        )
+
+    def _cancel_apps_poll_task(self) -> None:
+        """取消应用列表轮询 Task（实体卸载时调用）."""
+        if self._apps_poll_task and not self._apps_poll_task.done():
+            self._apps_poll_task.cancel()
+        self._apps_poll_task = None
+
+    async def _async_apps_poll_loop(self) -> None:
+        """每隔 APP_LIST_POLL_INTERVAL 秒拉一次应用列表.
+
+        背景：电视端只在 HA 请求时回推 apps，新增/卸载应用不会主动上报，
+        导致仪表盘上的应用宫格长期停在旧列表。这里做定时补拉：
+          - 仅在 MQTT 已连接时发请求，避免电视关机时把 publish 的
+            重连兜底路径拖成每分钟一次 TLS 握手；
+          - 单次只发 1 条 getapps、不重试，尽量轻量；
+          - 内容没变时 AppListManager 不会通知订阅者，因此不会写实体
+            状态、也不会重写仪表盘，开销仅一次 MQTT 往返。
+        """
+        _LOGGER.info(
+            "[Apps] %s 已启动应用列表轮询（每 %s 秒一次）",
+            self._device_id, APP_LIST_POLL_INTERVAL,
+        )
+        while True:
+            try:
+                await asyncio.sleep(APP_LIST_POLL_INTERVAL)
+                if not self._mqtt_client.connected:
+                    _LOGGER.debug(
+                        "[Apps] %s 轮询跳过：MQTT 未连接", self._device_id
+                    )
+                    continue
+                await self._app_manager.async_request_apps(
+                    attempts=1, timeout=APP_LIST_TIMEOUT
+                )
+            except asyncio.CancelledError:
+                _LOGGER.debug("[Apps] %s 应用列表轮询已停止", self._device_id)
+                return
+            except Exception:  # noqa: BLE001
+                # 单轮失败不影响下一轮，避免任务静默退出
+                _LOGGER.exception(
+                    "[Apps] %s 应用列表轮询出错", self._device_id
+                )
+
+    async def _async_ensure_dashboard_card(self) -> None:
+        """首次加载时，按用户在 config_flow 中的选择创建遥控器卡片."""
+        try:
+            entry_data = self.hass.data[DOMAIN][self._entry.entry_id]
+            _LOGGER.info(
+                "[Dashboard] _async_ensure_dashboard_card 启动: entity=%s, "
+                "dashboard_created=%s, add_to_dashboard=%s, dashboard_id=%s",
+                self.entity_id,
+                entry_data.get("dashboard_created"),
+                self._entry.data.get(CONF_ADD_TO_DASHBOARD),
+                self._entry.data.get(CONF_DASHBOARD_ID),
+            )
+            if entry_data.get("dashboard_created"):
+                _LOGGER.info("[Dashboard] %s 卡片已创建过，跳过", self.entity_id)
+                return
+
+            # 等待 entity_id 稳定注册，同时给 Lovelace 完成加载的时间。
+            await asyncio.sleep(3)
+
+            add_to_dashboard = self._entry.data.get(CONF_ADD_TO_DASHBOARD, False)
+            if not add_to_dashboard:
+                _LOGGER.info(
+                    "[Dashboard] 用户选择不添加 %s 的遥控器卡片", self.entity_id
+                )
+                entry_data["dashboard_created"] = True
+                return
+
+            dashboard_id = self._entry.data.get(CONF_DASHBOARD_ID)
+            view_path = self._entry.data.get(CONF_VIEW_PATH)
+            new_view_title = self._entry.data.get(CONF_NEW_VIEW_TITLE)
+            new_view_path = self._entry.data.get(CONF_NEW_VIEW_PATH)
+
+            _LOGGER.info(
+                "[Dashboard] 准备写入参数: dashboard_id=%s, view_path=%s, "
+                "new_view_title=%s, new_view_path=%s",
+                dashboard_id, view_path, new_view_title, new_view_path,
+            )
+
+            for attempt in range(3):
+                _LOGGER.info(
+                    "[Dashboard] 第 %s 次为 %s 创建卡片", attempt + 1, self.entity_id
+                )
+                success = await async_create_remote_dashboard_card(
+                    self.hass,
+                    self._entry,
+                    self.entity_id,
+                    self._attr_name or "电视",
+                    dashboard_id=dashboard_id,
+                    view_path=view_path,
+                    new_view_title=new_view_title,
+                    new_view_path=new_view_path,
+                )
+                _LOGGER.info(
+                    "[Dashboard] 第 %s 次创建结果: success=%s",
+                    attempt + 1, success,
+                )
+                if success:
+                    entry_data["dashboard_created"] = True
+                    entry_data["remote_entity_id"] = self.entity_id
+                    _LOGGER.info(
+                        "[Dashboard] %s 遥控器卡片创建成功", self.entity_id
+                    )
+                    return
+                _LOGGER.warning("[Dashboard] 本次创建失败，10 秒后重试")
+                await asyncio.sleep(10)
+
+            _LOGGER.warning(
+                "[Dashboard] 为 %s 创建遥控器卡片最终失败", self.entity_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.exception(
+                "[Dashboard] _async_ensure_dashboard_card 异常: %s", exc
+            )
+
+    async def _try_connect(self) -> bool:
+        """调用 TVMQTTClient.connect() 尝试建立连接.
+
+        独立封装为方法，方便后续统一加调试日志或重试策略。
+
+        超时策略说明：
+          不在外层添加 asyncio.wait_for 超时，而是依赖 aiomqtt Client 的
+          内部 timeout 参数（见 mqtt.build_connect_params）控制连接超时。
+          原因：SSL 文件加载（线程池）+ TLS 握手的总耗时难以精确预估，
+          外层固定超时容易在慢速网络上误判为失败，造成反复重连。
+        """
+        connected = await self._mqtt_client.connect()
+        return connected
+
+    @callback
+    def _on_mqtt_disconnected(self) -> None:
+        """MQTT 连接断开的回调函数.
+
+        由 TVMQTTClient._listen_messages 在检测到连接异常时调用。
+        使用 @callback 装饰器表示此函数在 HA 事件循环线程中同步执行（非协程），
+        内部不能有 await，适合做状态更新和启动新 Task。
+
+        处理逻辑：
+          1. 将实体标记为 offline，触发 HA 界面更新。
+          2. 启动周期重连 Task，尝试恢复连接。
+        """
+        _LOGGER.warning(
+            "MQTT disconnected for %s, updating entity to offline",
+            self._device_id,
+        )
+        self._set_available(False)
+        self._start_reconnect_task()
+
+    @callback
+    def _set_available(self, available: bool) -> None:
+        """更新实体可用状态并通知 HA 刷新界面.
+
+        使用 @callback 装饰器，在 HA 事件循环线程中同步调用。
+        只在状态真正发生变化时才调用 async_write_ha_state，避免无效刷新。
+
+        Args:
+            available: True 表示设备在线，False 表示离线。
+        """
+        if self._attr_available != available:
+            self._attr_available = available
+            # 通知 HA 状态机，触发前端界面和状态历史的更新
+            self.async_write_ha_state()
+
+    def _start_reconnect_task(self) -> None:
+        """启动周期性重连后台 Task.
+
+        幂等：若已有重连 Task 在运行，则通过 Event 唤醒它立即重试，
+        而不是等 60 秒；只有没有运行时才创建新 Task。
+
+        使用 hass.loop.create_task 创建游离 Task（同 async_added_to_hass 的理由）。
+        """
+        if self._reconnect_task and not self._reconnect_task.done():
+            # 已有重连任务在运行，唤醒它立即尝试一次
+            if self._reconnect_event is not None:
+                self._reconnect_event.set()
+            return
+        self._reconnect_event = asyncio.Event()
+        self._reconnect_task = self.hass.loop.create_task(self._async_reconnect_loop())
+
+    def _cancel_reconnect_task(self) -> None:
+        """取消正在运行的周期性重连 Task.
+
+        在实体卸载（async_will_remove_from_hass）时调用，
+        确保 HA 停止后不再有游离 Task 持续运行。
+        """
+        if self._reconnect_task and not self._reconnect_task.done():
+            # 先唤醒再取消，避免任务卡在 Event.wait 中无法响应取消
+            if self._reconnect_event is not None:
+                self._reconnect_event.set()
+            self._reconnect_task.cancel()
+        self._reconnect_task = None
+        self._reconnect_event = None
+
+    async def _async_reconnect_loop(self) -> None:
+        """周期性重连协程，直到连接恢复为止.
+
+        循环逻辑：
+          1. 主动 SSDP 扫描，找到电视当前 IP；若与配置项不同则更新 host 并触发 HA 重载。
+          2. 尝试连接当前 host，成功则更新为 online 并退出循环。
+          3. 失败则按指数退避等待，或被断开事件 / broker 恢复信号唤醒。
+
+        退出条件：
+          - 连接成功（return）。
+          - Task 被外部 cancel（CancelledError → return）。
+          - _mqtt_client.connected 变为 True（while 条件不满足，正常退出）。
+          - SSDP 发现新 IP 并更新 config entry（HA 会卸载本实体并重新加载）。
+        """
+        attempt = 0
+        event = self._reconnect_event
+        if event is None:
+            return
+
+        while not self._mqtt_client.connected:
+            delay = min(MQTT_RECONNECT_INTERVAL, 5)
+            try:
+                # 先主动扫描一次 SSDP，避免死守旧 IP。
+                # 首次进入循环即扫描，无需等待，实现电视切网后快速恢复。
+                # 发现实现由 discovery.py 统一提供，与绑定阶段的扫描同一套代码。
+                new_host = await async_find_homelink_host(
+                    self.hass, self._entry.data.get(CONF_DEVICE_ID)
+                )
+                current_host = self._entry.data[CONF_HOST]
+                if new_host and new_host != current_host:
+                    _LOGGER.warning(
+                        "[重连扫描] 电视 IP 变化: %s -> %s, 更新配置并触发重载",
+                        current_host, new_host,
+                    )
+                    self.hass.config_entries.async_update_entry(
+                        self._entry,
+                        data={**self._entry.data, CONF_HOST: new_host},
+                    )
+                    return  # config entry 更新后 HA 会重载该条目，新实体用新 IP 连接
+
+                _LOGGER.info(
+                    "Attempting reconnect to TV MQTT broker at %s:%s for %s",
+                    self._mqtt_client._host, self._mqtt_client._port, self._device_id,
+                )
+                connected = await self._try_connect()
+                if connected:
+                    _LOGGER.info(
+                        "Reconnected to TV MQTT broker at %s:%s for %s",
+                        self._mqtt_client._host, self._mqtt_client._port, self._device_id,
+                    )
+                    self._set_available(True)
+                    # 重连成功后同样补拉一次应用列表
+                    self.hass.loop.create_task(self._async_request_apps())
+                    return  # 重连成功，退出循环；消息监听器接管后续断连检测
+
+                attempt += 1
+                # 指数退避：5s, 10s, 20s, 40s... 最大 60s
+                delay = min(MQTT_RECONNECT_INTERVAL, 5 * (2 ** (attempt - 1)))
+                _LOGGER.warning(
+                    "Reconnect failed to TV MQTT broker at %s:%s for %s, next retry in %ss or on broker restore",
+                    self._mqtt_client._host, self._mqtt_client._port,
+                    self._device_id, delay,
+                )
+            except asyncio.CancelledError:
+                return
+            except Exception as err:
+                _LOGGER.exception(
+                    "Unexpected error in reconnect loop for %s: %s", self._device_id, err
+                )
+
+            try:
+                # 等待退避间隔，期间若 broker 恢复/断开/Task 取消则提前唤醒
+                await asyncio.wait_for(event.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                # 正常超时，进入下一轮
+                pass
+            except asyncio.CancelledError:
+                return
+            else:
+                # 被事件唤醒（如 broker 重启后又断开），立即重试并回到短间隔
+                event.clear()
+                attempt = 0
+
+    async def async_will_remove_from_hass(self) -> None:
+        """实体从 HA 移除前的清理钩子.
+
+        HA 在卸载集成或重启时调用，确保：
+          1. 取消应用列表轮询与重连两个后台 Task，停止后台行为。
+          2. 主动断开 MQTT 连接，向电视侧发送 DISCONNECT。
+          3. 清理本集成在 Lovelace 仪表盘中为该实体生成的遥控器 section。
+        """
+        self._cancel_apps_poll_task()
+        self._cancel_reconnect_task()
+        await self._mqtt_client.disconnect()
+
+        # 清理自动生成的遥控器 section（不删除整个视图）
+        try:
+            await async_delete_remote_dashboard_card(
+                self.hass, self.entity_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning(
+                "[Dashboard] 清理 %s 的遥控器卡片失败: %s", self.entity_id, exc
+            )
+
+    @property
+    def is_on(self) -> bool:
+        """遥控器"开关"状态，映射为 MQTT 连接状态.
+
+        HA RemoteEntity 使用 is_on 表示设备是否处于可控状态。
+        此处以 MQTT 连接是否建立作为判断标准：
+          - True：已连接，可以发送指令。
+          - False：未连接，指令无法送达。
+        """
+        return self._attr_available
+
+    @property
+    def device_info(self) -> dict:
+        """返回设备信息，用于 HA 设备注册表.
+
+        HA 通过 identifiers 将多个实体归属到同一个设备，
+        前端"设备页"会展示此处配置的制造商、型号等信息。
+        """
+        return {
+            # 以 (domain, device_id) 作为全局唯一设备标识
+            "identifiers": {(DOMAIN, self._device_id)},
+            "name": self._attr_name,
+            "manufacturer": "TV Control",
+            "model": "Smart TV",
+        }
+
+    async def async_turn_on(self, **kwargs) -> None:
+        """开机——不支持（0.6.0 起移除 WOL 网络唤醒）.
+
+        电视关机后 HomeLink 内嵌的 MQTT Broker 随之消失，任何 MQTT 指令
+        都无法送达；集成不再提供远程开机能力。
+        """
+        raise HomeAssistantError(
+            "本集成不支持远程开机：电视关机后 MQTT 通道不存在，"
+            "请用电视遥控器或机身按键开机"
+        )
+
+    async def async_turn_off(self, **kwargs) -> None:
+        """关机操作——发送电源键指令.
+
+        通过发送 KEY_POWER 按键实现关机（或开关机切换，取决于电视当前状态）。
+        """
+        await self.async_send_command([KEY_POWER])
+
+    async def async_toggle(self, **kwargs) -> None:
+        """开关切换——发送电源键.
+
+        注意：is_on 映射的是 MQTT 连接状态，不等于电视真实开关机；
+        KEY_POWER 在电视侧本身就是开关切换语义，因此直接发一次即可。
+        电视关机（Broker 不存在）时指令无法送达，本集成不提供远程开机能力。
+        """
+        await self.async_turn_off()
+
+    async def async_learn_command(self, **kwargs) -> None:
+        """学习按键——不支持，显式报错."""
+        raise HomeAssistantError(
+            "电视不支持学习按键：本集成通过 MQTT 直接发送 KEY_* 按键名，"
+            "无需学习红外码。可用按键见 const.py 的 KEY_* 常量。"
+        )
+
+    async def async_delete_command(self, **kwargs) -> None:
+        """删除已学习按键——不支持（没有可管理的按键库）."""
+        raise HomeAssistantError(
+            "电视不支持删除按键：本集成没有可管理的学习按键库。"
+        )
+
+    async def async_send_command(self, command, **kwargs) -> None:
+        """向电视发送按键指令（HA Remote 平台标准接口）.
+
+        协议说明：
+          - payload 直接为按键名称字符串（如 "KEY_OK"），无需 JSON 包装。
+          - 每次调用只处理 command 列表的第一个元素（单按键发送）。
+            电视侧 MQTT 协议不支持批量按键，多余的指令会被丢弃并记录警告。
+
+        Args:
+            command: HA 框架传入的按键名称列表（如 ["KEY_OK"] 或 ["KEY_UP", "KEY_DOWN"]）。
+            **kwargs: 框架预留参数（如 num_repeats、delay_secs），当前不使用。
+        """
+        cmd = command[0]
+        if len(command) > 1:
+            # 电视侧不支持批量指令，多余的按键名丢弃并记录警告，便于排查配置错误
+            _LOGGER.warning(
+                "Only single command supported, ignoring extra: %s", command[1:]
+            )
+        _LOGGER.info("Remote sending command %s to %s", cmd, self._command_topic)
+        await self._mqtt_client.publish(self._command_topic, cmd)

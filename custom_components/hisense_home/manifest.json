@@ -1,0 +1,36 @@
+{
+  "domain": "hisense_home",
+  "name": "Hisense Home",
+  "documentation": "https://github.com/HisenseHome/hisense_home_ha",
+  "issue_tracker": "https://github.com/HisenseHome/hisense_home_ha/issues",
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
+  "codeowners": [
+    "@ayang851"
+  ],
+  "config_flow": true,
+  "ssdp": [
+    {
+      "st": "urn:schemas-upnp-org:device:MediaRenderer:1"
+    },
+    {
+      "st": "urn:schemas-upnp-org:device:MediaRenderer:2"
+    },
+    {
+      "st": "urn:schemas-upnp-org:device:MediaRenderer:3"
+    },
+    {
+      "st": "urn:schemas-upnp-org:device:MediaServer:1"
+    },
+    {
+      "st": "upnp:rootdevice"
+    }
+  ],
+  "iot_class": "assumed_state",
+  "version": "0.7.0",
+  "requirements": [
+    "aiomqtt>=2.0.0"
+  ]
+}
