@@ -26,7 +26,7 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 ### 方式一：HACS（推荐）
 
 1. 打开 HACS → 右上角菜单（⋮）→ **自定义仓库 / Custom repositories**
-2. 仓库地址填入 `https://github.com/HisenseHome/hisense_home_ha`，类别选择 **集成 / Integration**
+2. 仓库地址填入 `https://github.com/HAHisenseHome/hisense_home_ha`，类别选择 **集成 / Integration**
 3. 添加后在 HACS 中搜索 **Hisense** 安装
 4. 重启 Home Assistant
 
@@ -82,4 +82,4 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 
 ## 反馈
 
-使用中遇到问题，欢迎在本仓库 [Issues](https://github.com/HisenseHome/hisense_home_ha/issues) 中反馈。
+使用中遇到问题，欢迎在本仓库 [Issues](https://github.com/HAHisenseHome/hisense_home_ha/issues) 中反馈。
