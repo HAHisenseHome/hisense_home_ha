@@ -30,8 +30,11 @@ CARD_STYLE_URM = "universal-remote-card"
 # 改为 True 后，PIN 验证通过会弹出仪表盘选择页面；False 则直接完成绑定，UI 由用户自行搭建
 DEFAULT_AUTO_ADD_DASHBOARD = True
 
-# MQTT 端口（始终使用 TLS 加密连接）
+# MQTT 端口（始终使用 TLS 加密连接）。
+# 电视端支持动态端口并通过 mDNS TXT port 广播，37771 仅作保底值；
+# 条目里记录的 CONF_PORT 才是实际连接端口。
 MQTT_PORT = 37771
+CONF_PORT = "port"
 
 # PIN 码生成 MQTT 认证信息的盐值（与电视端 HomeLink 保持一致）
 MQTT_CREDENTIAL_USER_SALT = "homelink_user_salt"

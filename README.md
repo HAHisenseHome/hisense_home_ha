@@ -6,7 +6,7 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 
 ## 功能特性
 
-- **自动发现**：通过 SSDP/DLNA 主动扫描局域网中运行 HomeLink 服务的电视（同时校验 HomeLink 服务端口 37771 是否开放）
+- **自动发现**：通过 mDNS（DNS-SD，服务类型 `_hitv-homelink-mqtt._tcp`）浏览电视端广播的记录，读取 TXT 的 `id`（deviceId，作唯一标识）、`tv_name`（电视名称）与 `port`（MQTT 实际端口，37771 为保底值）；缺少 `id` 的记录会被过滤
 - **安全配对**：在电视端查看 PIN 码完成绑定；MQTT 账号密码由 PIN 码派生，通信全程 TLS 加密
 - **遥控实体（remote）**：连接状态实时映射为实体可用性，断线自动重连
 - **遥控器卡片**：绑定过程中可选择目标仪表盘，自动写入由原生 grid + button 组成的遥控器视图
@@ -18,7 +18,7 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 ## 环境要求
 
 - Home Assistant（Home Assistant OS / Supervised / Container 均可）
-- 电视与 Home Assistant 在**同一局域网**（网络需允许 UDP 多播 239.255.255.250:1900）
+- 电视与 Home Assistant 在**同一局域网**（网络需允许 UDP 5353 多播；Docker 用户请使用 host 网络模式）
 - 电视端已安装并运行 HomeLink 应用
 
 ## 安装
@@ -50,8 +50,8 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 
 | 现象 | 排查方向 |
 |---|---|
-| 扫描不到电视（5 秒内无响应） | 确认电视已开启 DLNA/UPnP 且 HomeLink 应用正在运行；确认 HA 与电视在同一网段；检查网络是否允许 UDP 多播 |
-| 有 SSDP 响应但没有可用设备 | 电视端 HomeLink 服务未运行，或 37771 端口未开放，可执行 `nc -zv <电视IP> 37771` 验证 |
+| 扫描不到电视（5 秒内无响应） | 电视端只在 HomeLink 服务运行后才广播 `_hitv-homelink-mqtt._tcp`；确认电视已开机、HomeLink 已打开，且 HA 与电视同网段、允许 UDP 5353 多播（Docker 需 host 网络） |
+| 发现到设备但提示不可用 | 该设备广播的端口没有在监听，可用 `nc -zv <电视IP> 37771` 验证；全部设备都不可达时会转入手动输入 IP |
 | PIN 码验证失败 | 回到电视端 HomeLink 应用重新查看 PIN 码后再试 |
 | 提示“该电视已绑定” | 删除已有集成条目后重新添加 |
 | 应用列表为空或应用宫格不刷新 | 确认 MQTT 已连接；在开发者工具中调用 `hisense_home.refresh_apps` 手动刷新。若电视离线，宫格会展示上一次成功获取的缓存列表（实体属性 `apps_source` 为 `cache`），电视重新连接并回推后自动切回实时数据 |

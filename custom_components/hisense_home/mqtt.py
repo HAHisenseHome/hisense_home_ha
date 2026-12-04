@@ -149,10 +149,13 @@ def build_connect_params(
     return params
 
 
-async def async_test_connection(host: str, username: str, password: str) -> bool:
+async def async_test_connection(
+    host: str, username: str, password: str, port: int = MQTT_PORT
+) -> bool:
     """用 PIN 派生的凭据试连一次电视 Broker，连接成功即关闭.
 
     绑定流程专用：只验证"这套凭据能连上"，因此不订阅、不注册遗嘱。
+    port 默认取 37771，电视端广播了动态端口时由调用方传入 mDNS TXT port。
     """
     # 预检查证书文件是否存在：把"证书没随集成部署"与"PIN 错误"区分开
     missing = missing_cert_files()
@@ -163,14 +166,14 @@ async def async_test_connection(host: str, username: str, password: str) -> bool
 
     _LOGGER.debug(
         "Testing MQTT+TLS to %s:%s user=%s ca=%s cert=%s key=%s",
-        host, MQTT_PORT, username, CA_PATH, CLIENT_CERT_PATH, CLIENT_KEY_PATH,
+        host, port, username, CA_PATH, CLIENT_CERT_PATH, CLIENT_KEY_PATH,
     )
 
     try:
         tls_context = await async_build_ssl_context()
         params = build_connect_params(
             host=host,
-            port=MQTT_PORT,
+            port=port,
             username=username,
             password=password,
             tls_context=tls_context,

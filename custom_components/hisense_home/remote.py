@@ -37,7 +37,7 @@ from .const import (
     MQTT_RECONNECT_INTERVAL,
 )
 from .apps import AppListManager
-from .dashboard import async_create_remote_dashboard_card, async_delete_remote_dashboard_card
+from .dashboard import async_create_remote_dashboard_card
 from .discovery import async_find_homelink_host
 from .mqtt import TVMQTTClient
 
@@ -399,7 +399,7 @@ class TVRemote(RemoteEntity):
         """周期性重连协程，直到连接恢复为止.
 
         循环逻辑：
-          1. 主动 SSDP 扫描，找到电视当前 IP；若与配置项不同则更新 host 并触发 HA 重载。
+          1. 主动 mDNS 扫描，找到电视当前 IP；若与配置项不同则更新 host 并触发 HA 重载。
           2. 尝试连接当前 host，成功则更新为 online 并退出循环。
           3. 失败则按指数退避等待，或被断开事件 / broker 恢复信号唤醒。
 
@@ -407,7 +407,7 @@ class TVRemote(RemoteEntity):
           - 连接成功（return）。
           - Task 被外部 cancel（CancelledError → return）。
           - _mqtt_client.connected 变为 True（while 条件不满足，正常退出）。
-          - SSDP 发现新 IP 并更新 config entry（HA 会卸载本实体并重新加载）。
+          - mDNS 发现新 IP 并更新 config entry（HA 会卸载本实体并重新加载）。
         """
         attempt = 0
         event = self._reconnect_event
@@ -417,7 +417,7 @@ class TVRemote(RemoteEntity):
         while not self._mqtt_client.connected:
             delay = min(MQTT_RECONNECT_INTERVAL, 5)
             try:
-                # 先主动扫描一次 SSDP，避免死守旧 IP。
+                # 先主动扫描一次 mDNS，避免死守旧 IP。
                 # 首次进入循环即扫描，无需等待，实现电视切网后快速恢复。
                 # 发现实现由 discovery.py 统一提供，与绑定阶段的扫描同一套代码。
                 new_host = await async_find_homelink_host(
@@ -484,21 +484,15 @@ class TVRemote(RemoteEntity):
         HA 在卸载集成或重启时调用，确保：
           1. 取消应用列表轮询与重连两个后台 Task，停止后台行为。
           2. 主动断开 MQTT 连接，向电视侧发送 DISCONNECT。
-          3. 清理本集成在 Lovelace 仪表盘中为该实体生成的遥控器 section。
+
+        注意：这里不能删除仪表盘里的遥控器 section。HA 重启、集成重载、
+        实体重载都会走到本钩子，而卡片的创建只发生在绑定流程中，删除后不会
+        自动补回来，重启一次仪表盘就变成空白页。真正的清理放在
+        __init__.async_remove_entry（配置项被删除时才执行）。
         """
         self._cancel_apps_poll_task()
         self._cancel_reconnect_task()
         await self._mqtt_client.disconnect()
-
-        # 清理自动生成的遥控器 section（不删除整个视图）
-        try:
-            await async_delete_remote_dashboard_card(
-                self.hass, self.entity_id
-            )
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.warning(
-                "[Dashboard] 清理 %s 的遥控器卡片失败: %s", self.entity_id, exc
-            )
 
     @property
     def is_on(self) -> bool:

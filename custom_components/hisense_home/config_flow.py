@@ -3,12 +3,12 @@ import hashlib
 import logging
 import uuid
 from typing import Any
-from urllib.parse import urlparse
 
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_NAME
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
     CONF_ADD_TO_DASHBOARD,
@@ -20,6 +20,7 @@ from .const import (
     CONF_NEW_VIEW_PATH,
     CONF_NEW_VIEW_TITLE,
     CONF_PIN,
+    CONF_PORT,
     CONF_VIEW_PATH,
     DEFAULT_AUTO_ADD_DASHBOARD,
     DOMAIN,
@@ -36,11 +37,10 @@ from .dashboard import (
     build_dashboard_title,
 )
 from .discovery import (
-    async_fetch_device_info,
     async_filter_homelink,
     async_probe_port,
-    async_ssdp_scan,
-    parse_mac_identity,
+    async_scan_mdns,
+    device_from_zeroconf,
 )
 from .mqtt import async_test_connection
 
@@ -66,13 +66,15 @@ def generate_mqtt_credentials(pin: str) -> tuple[str, str]:
 class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for TV Control."""
 
-    VERSION = 4
+    VERSION = 5
 
     def __init__(self) -> None:
         """初始化配置流程状态。"""
         self._host: str | None = None
         self._name: str | None = None
         self._device_id: str | None = None
+        # 电视端 MQTT 端口：优先用 mDNS TXT port（支持动态端口），37771 保底
+        self._port: int = MQTT_PORT
         self._pin: str | None = None
         self._mqtt_username: str | None = None
         self._mqtt_password: str | None = None
@@ -83,17 +85,17 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered_devices: dict[str, dict[str, str]] = {}
 
     async def async_step_user(self, user_input=None):
-        """主动发送 SSDP M-SEARCH，并展示扫描后的可用电视。"""
+        """主动浏览 mDNS 服务，并展示扫描后的可用电视。"""
         # 发现能力统一由 discovery.py 提供，与 remote 的重连扫描共用同一实现
-        devices, scan_error = await async_ssdp_scan(self.hass)
+        devices, scan_error = await async_scan_mdns(self.hass)
         if scan_error:
             return self.async_abort(reason="scan_failed")
         if not devices:
-            return self.async_abort(reason="no_ssdp_response")
+            return self.async_abort(reason="no_mdns_response")
 
         available_devices = await async_filter_homelink(devices)
         if not available_devices:
-            # SSDP 扫描到了电视但无法连接 HomeLink MQTT 端口，给用户手动输入 IP 的入口。
+            # mDNS 扫描到了设备但无法连接 HomeLink MQTT 端口，给用户手动输入 IP 的入口。
             return await self.async_step_manual_ip()
 
         # 已绑定的电视不进下拉选项（彻底无法被选中），改为在表单描述中
@@ -167,7 +169,7 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return await self._async_select_device(device)
 
     async def async_step_manual_ip(self, user_input=None):
-        """SSDP 未发现可用电视时，允许用户手动输入 IP 地址绑定。"""
+        """mDNS 未发现可用电视时，允许用户手动输入 IP 地址绑定。"""
         errors = {}
 
         if user_input is not None:
@@ -179,6 +181,7 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._name = f"电视 {host}"
                 # 手动输入时以 IP 作为临时唯一标识；PIN 验证后若未获取到 MAC 再用 uuid 兜底。
                 self._device_id = host
+                self._port = MQTT_PORT
                 return await self.async_step_pin()
 
         return self.async_show_form(
@@ -189,146 +192,91 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_ssdp(self, discovery_info: Any):
-        """处理 HA 被动收到的兼容 DLNA/UPnP SSDP 广播。"""
-        host = self._extract_discovery_host(discovery_info)
-        location = self._extract_discovery_value(
-            discovery_info, "ssdp_location", "_location_original", "location", "LOCATION"
-        )
-        if host is None:
-            _LOGGER.debug("Ignoring SSDP discovery without a valid location: %s", discovery_info)
+    async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo):
+        """处理 HA 被动收到的 HomeLink mDNS 广播.
+
+        服务类型 `_hitv-homelink-mqtt._tcp.local.` 是电视端为 HA 专门广播的，
+        天然只包含海信电视；TXT 里的 `id` 就是 deviceId，直接用作 unique_id，
+        `tv_name` 用作展示名，`port` 用作连接端口。
+        """
+        device = device_from_zeroconf(discovery_info)
+        if device is None:
+            # 地址不可解析或缺少 TXT id：文档要求这类记录直接过滤
+            _LOGGER.debug(
+                "Ignoring mDNS discovery without IPv4 or TXT id: %s",
+                discovery_info,
+            )
             return self.async_abort(reason="invalid_discovery")
 
-        device_name = self._extract_discovery_name(discovery_info, host)
-        device_id = self._extract_discovery_id(discovery_info, host)
+        host = device[CONF_HOST]
+        device_name = device[CONF_NAME]
+        device_id = device["id"]
+        device_port = device.get("port") or MQTT_PORT
         self._device_id = device_id
+        self._port = device_port
 
-        # 尝试从设备描述 XML 获取真正的 friendlyName。
-        if location:
-            friendly_name, _mac_identity = await async_fetch_device_info(
-                self.hass, location
-            )
-            if friendly_name:
-                device_name = friendly_name
-
-        _LOGGER.warning("[SSDP发现] discovery_info=%s", discovery_info)
         _LOGGER.warning(
-            "[SSDP发现] name=%s, host=%s, id=%s, st=%s, server=%s, location=%s",
+            "[mDNS发现] name=%s, host=%s, id=%s, port=%s, model=%s, type=%s",
             device_name,
             host,
             device_id,
-            self._extract_discovery_value(discovery_info, "st", "ST") or "unknown",
-            self._extract_discovery_value(discovery_info, "server", "SERVER") or "unknown",
-            location or "unknown",
+            device_port,
+            device.get("model") or "unknown",
+            getattr(discovery_info, "type", "unknown"),
         )
 
-        # 同一电视可能针对多个 ST 分别广播，HA 会为每个匹配触发一次本方法；
+        # 同一台电视可能同时以多个实例名广播，HA 会为每个匹配触发一次本方法；
         # 尽早以唯一 ID 去重，避免发现列表里出现重复卡片。
         await self.async_set_unique_id(device_id)
 
-        # 若设备已配置但 IP 变化（网络切换 / DHCP 重新分配），以 SSDP 发现的地址为准，
+        # 若设备已配置但 IP 变化（网络切换 / DHCP 重新分配），以 mDNS 发现的地址为准，
         # 更新 host 后 HA 会自动重载该配置项，触发 remote 实体立即重新连接 MQTT，
-        # 无需等待 60 秒重连周期。
+        # 无需等待重连周期。
         existing = next(
             (entry for entry in self._async_current_entries() if entry.unique_id == device_id),
             None,
         )
         if existing and existing.data.get(CONF_HOST) != host:
             _LOGGER.warning(
-                "[SSDP发现] 已配置设备 IP 变化: %s -> %s, 立即更新并触发重连",
+                "[mDNS发现] 已配置设备 IP 变化: %s -> %s, 立即更新并触发重连",
                 existing.data.get(CONF_HOST),
                 host,
             )
 
-        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self._abort_if_unique_id_configured(
+            updates={CONF_HOST: host, CONF_PORT: device_port}
+        )
 
         self.context["title_placeholders"] = {"name": device_name}
 
-        device = {
-            CONF_HOST: host,
-            CONF_NAME: device_name,
-            "id": device_id,
-        }
-        if not await async_probe_port(host, MQTT_PORT):
-            _LOGGER.debug("Ignoring DLNA device at %s because MQTT port is unavailable", host)
+        if not await async_probe_port(host, device_port):
+            _LOGGER.debug(
+                "Ignoring HomeLink device at %s because port %s is unavailable",
+                host,
+                device_port,
+            )
             return self.async_abort(reason="not_supported")
         return await self._async_select_device(device)
 
-    async def _async_select_device(self, device: dict[str, str]):
+    async def _async_select_device(self, device: dict[str, Any]):
         """保存发现到的设备，并进入 PIN 验证步骤。"""
         await self.async_set_unique_id(device["id"])
-        # 若该设备已配置但 IP 变化，以最新发现地址为准更新 host，触发 HA 重载后立刻重连。
-        self._abort_if_unique_id_configured(updates={CONF_HOST: device[CONF_HOST]})
+        device_port = device.get("port") or MQTT_PORT
+        # 若该设备已配置但 IP/端口变化，以最新发现结果为准更新，触发 HA 重载后立刻重连。
+        self._abort_if_unique_id_configured(
+            updates={CONF_HOST: device[CONF_HOST], CONF_PORT: device_port}
+        )
         self._device_id = device["id"]
         self._host = device[CONF_HOST]
         self._name = device[CONF_NAME]
-        _LOGGER.info("Discovered HomeLink TV via SSDP at %s (%s)", self._host, self._name)
+        self._port = device_port
+        _LOGGER.info(
+            "Discovered HomeLink TV via mDNS at %s:%s (%s)",
+            self._host,
+            self._port,
+            self._name,
+        )
         return await self.async_step_pin()
-
-    @staticmethod
-    def _extract_discovery_value(discovery_info: Any, *keys: str) -> str | None:
-        """从不同 HA SSDP 数据版本中读取指定字段。"""
-        sources = (
-            discovery_info,
-            getattr(discovery_info, "ssdp_headers", None),
-            getattr(discovery_info, "upnp", None),
-        )
-        for source in sources:
-            if source is None:
-                continue
-            for key in keys:
-                value = source.get(key) if hasattr(source, "get") else None
-                if value:
-                    return str(value)
-        return None
-
-    @classmethod
-    def _extract_discovery_host(cls, discovery_info: Any) -> str | None:
-        """从 SSDP LOCATION URL 中提取发现电视的 IP 地址。"""
-        location = cls._extract_discovery_value(
-            discovery_info,
-            "ssdp_location",
-            "_location_original",
-            "location",
-            "LOCATION",
-        )
-        return urlparse(location).hostname if location else None
-
-    @classmethod
-    def _extract_discovery_id(cls, discovery_info: Any, host: str) -> str:
-        """优先使用 MAC 身份，其次 UDN/USN，最后以发现地址兜底。
-
-        电视跨网切换或恢复出厂后 UDN 可能变化，而 Wi-Fi/有线 MAC 相对稳定，
-        因此优先从 modelDescription 提取 macWifi + macEthernet 组合作为唯一标识。
-        """
-        mac_identity = cls._extract_mac_identity(discovery_info)
-        if mac_identity:
-            return mac_identity
-        raw_id = cls._extract_discovery_value(
-            discovery_info, "UDN", "udn", "USN", "usn"
-        ) or host
-        return raw_id.split("::", 1)[0]
-
-    @classmethod
-    def _extract_mac_identity(cls, discovery_info: Any) -> str | None:
-        """从 SSDP 发现信息中解析 modelDescription，提取 MAC 身份。"""
-        model_description = cls._extract_discovery_value(
-            discovery_info, "modelDescription", "model_description"
-        )
-        return parse_mac_identity(model_description)
-
-    @classmethod
-    def _extract_discovery_name(cls, discovery_info: Any, host: str) -> str:
-        """获取 DLNA 设备名，无法获取时使用地址生成默认名称。"""
-        return cls._extract_discovery_value(
-            discovery_info,
-            "friendlyName",
-            "friendly_name",
-            "modelName",
-            "model_name",
-            "server",
-            "SERVER",
-        ) or f"电视 {host}"
 
     async def async_step_pin(self, user_input=None):
         """Step 2 - 输入电视端 PIN 码，验证 MQTT 凭据."""
@@ -343,14 +291,14 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # 尝试用生成的凭据连接 MQTT Broker 验证 PIN 码是否正确
             # 试连与实体长连接共用 mqtt.py 的连接参数契约
             connected = await async_test_connection(
-                self._host, mqtt_username, mqtt_password,
+                self._host, mqtt_username, mqtt_password, self._port,
             )
             if not connected:
                 errors["base"] = "invalid_pin"
             else:
                 # PIN 验证通过，保存凭据。
-                # device_id 使用 DLNA modelDescription 中的 MAC 身份（macWifi|macEthernet），
-                # 比 uuid4 更稳定：即使电视 UDN 变化或跨网切换，仍能通过 MAC 识别同一设备。
+                # device_id 取自 mDNS TXT 的 id（deviceId），同时是条目的 unique_id；
+                # 手动输入 IP 时用 IP 作临时标识，验证后仍可正常使用。
                 self._device_id = getattr(self, "_device_id", None) or uuid.uuid4().hex
                 self._pin = pin
                 self._mqtt_username = mqtt_username
@@ -428,6 +376,7 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_NAME: self._name,
                 CONF_DEVICE_ID: self._device_id,
                 CONF_HOST: self._host,
+                CONF_PORT: self._port,
                 CONF_PIN: self._pin,
                 CONF_MQTT_USERNAME: self._mqtt_username,
                 CONF_MQTT_PASSWORD: self._mqtt_password,

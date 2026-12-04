@@ -125,19 +125,17 @@ class TVMediaPlayer(MediaPlayerEntity):
         self.hass.loop.create_task(self._async_ensure_apps_dashboard_card())
 
     async def async_will_remove_from_hass(self) -> None:
-        """实体移除时注销回调并清理自动生成的应用宫格 section."""
+        """实体移除时注销回调、清理登记信息.
+
+        与 remote 实体一致：不在卸载/重启时删除仪表盘中的应用宫格 section，
+        否则重启后卡片永久丢失（重建只在绑定流程/应用列表变化时发生）。
+        """
         if self._app_manager is not None:
             self._app_manager.unregister_listener(self._handle_apps_updated)
         # 清理登记的 entity_id，避免卸载后服务仍按旧 entity_id 命中
         self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).pop(
             "media_player_entity_id", None
         )
-        try:
-            await async_delete_apps_dashboard_card(self.hass, self.entity_id)
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.warning(
-                "[Dashboard] 清理 %s 的应用卡片失败: %s", self.entity_id, exc
-            )
 
     # ────────────────────────── 应用列表 ──────────────────────────
 

@@ -4,7 +4,7 @@
     "step": {
       "select_device": {
         "title": "选择电视",
-        "description": "已主动扫描到多台运行 HomeLink 服务的 DLNA/UPnP 设备，请选择要添加的电视。\n\n以下电视已绑定、无法重复添加：\n{bound_devices}",
+        "description": "已通过 mDNS 扫描到多台运行 HomeLink 服务的电视，请选择要添加的电视。\n\n以下电视已绑定、无法重复添加：\n{bound_devices}",
         "data": {
           "device": "电视"
         }
@@ -25,7 +25,7 @@
       },
       "dashboard": {
         "title": "选择仪表盘",
-        "description": "请选择遥控器卡片放在哪里。默认「新建独立仪表盘」会按「<DLNA 电视名称>遥控器 (<MAC 后四位>)」命名并新建一个仪表盘（取有线 MAC 后四位，没有有线时取无线；地址形如 /tv-remote-a1b2/remote，取不到 MAC 时退回 /tv-remote/remote），不会改动你现有的仪表盘；也可以选一个已有 storage 仪表盘（卡片放入其第一个已有视图，没有视图时自动新建），或选「跳过，不添加到仪表盘」。",
+        "description": "请选择遥控器卡片放在哪里。默认「新建独立仪表盘」会按「<电视名称>遥控器 (<MAC 后四位>)」命名并新建一个仪表盘（取有线 MAC 后四位，没有有线时取无线；地址形如 /tv-remote-a1b2/remote，取不到 MAC 时退回 /tv-remote/remote），不会改动你现有的仪表盘；也可以选一个已有 storage 仪表盘（卡片放入其第一个已有视图，没有视图时自动新建），或选「跳过，不添加到仪表盘」。",
         "data": {
           "dashboard_choice": "目标仪表盘"
         }
@@ -40,11 +40,11 @@
       "already_in_progress": "该集成有一个尚未完成的配置流程，请先完成或取消后再试。\n\n如果界面上没有看到进行中的流程，说明此前添加时留下了残留（直接关闭页面不会取消流程），重启 Home Assistant 后即可重新添加。",
       "already_configured": "该设备已配置",
       "all_devices_bound": "以下电视均已绑定，无需重复添加：\n{bound_devices}",
-      "no_ssdp_response": "主动 SSDP 扫描在 5 秒内未收到任何响应。请确认电视已开启 DLNA/UPnP；若使用 Docker Desktop，请注意其可能阻止 UDP 多播。",
-      "no_homelink_device": "已扫描电视，但连接 HomeLink 失败。请打开电视端 HomeLink 后再试。",
-      "scan_failed": "无法发送或接收 SSDP 扫描数据。请检查 Home Assistant 所在网络是否允许 UDP 多播（239.255.255.250:1900）。",
-      "invalid_discovery": "未能从电视的 DLNA 广播中取得网络地址。",
-      "not_supported": "发现的 DLNA 设备未运行 HomeLink 服务。"
+      "no_mdns_response": "mDNS 扫描在 5 秒内未发现任何 HomeLink 电视（_hitv-homelink-mqtt._tcp）。请确认电视已开机且 HomeLink 服务正在运行；若使用 Docker，请使用 host 网络模式并允许 5353/UDP。",
+      "no_homelink_device": "已扫描到电视，但连接 HomeLink 失败。请打开电视端 HomeLink 后再试。",
+      "scan_failed": "无法访问 mDNS（zeroconf）服务，扫描未能开始。请确认 Home Assistant 的 zeroconf 集成正常、UDP 5353 未被占用或拦截。",
+      "invalid_discovery": "未能从电视的 mDNS 广播中取得 IPv4 地址或 deviceId（TXT id）。",
+      "not_supported": "发现的电视未在其广播的端口上监听 HomeLink MQTT 服务。"
     }
   },
   "services": {

@@ -222,13 +222,15 @@ class HisenseHomeRemoteCard extends HTMLElement {
       .htv-pane[hidden] {
         display: none;
       }
-      /* 应用宫格：4 列，图标与名称间距 6px */
+      /* 应用宫格：5 列。列间距收到 8px（原来是 12px）换出第五列的宽度，
+         行间距保持 14px，避免上下两行图标显得拥挤。 */
       .htv-apps {
         width: 100%;
-        max-width: 360px;
+        max-width: 400px;
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 12px;
+        grid-template-columns: repeat(5, 1fr);
+        column-gap: 8px;
+        row-gap: 14px;
       }
       .htv-app {
         display: flex;
@@ -245,10 +247,11 @@ class HisenseHomeRemoteCard extends HTMLElement {
       .htv-app:active, .htv-app.active {
         transform: scale(0.94);
       }
+      /* 5 列时单格约 72px，图标略缩到 52px 才不会顶到相邻列 */
       .htv-app-icon {
-        width: 56px;
-        height: 56px;
-        border-radius: 16px;
+        width: 52px;
+        height: 52px;
+        border-radius: 15px;
         object-fit: cover;
         display: block;
       }
@@ -671,6 +674,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
   }
 
   _bindPress(el, callback, opts = {}) {
+    const isNativeButton = el.tagName === "BUTTON";
     const activate = () => {
       el.classList.add("active");
       if (opts.onActivate) opts.onActivate();
@@ -680,27 +684,33 @@ class HisenseHomeRemoteCard extends HTMLElement {
       if (opts.onDeactivate) opts.onDeactivate();
     };
 
+    // 命令只在 click 里发一次。
+    // 旧实现同时绑了 pointerdown / touchstart / click，一次点击会触发 2~3 次：
+    // 鼠标是 pointerdown+click，触摸是 pointerdown+touchstart+click，
+    // 表现为同一条指令被执行多次。
     const onPress = (e) => {
       console.log("[hisense_home] press event:", e.type, "on", el.getAttribute("aria-label") || el.className);
-      if (e && e.cancelable) e.preventDefault();
       activate();
       callback();
+      setTimeout(deactivate, 120);
     };
-    el.addEventListener("pointerdown", onPress);
     el.addEventListener("click", onPress);
-    el.addEventListener("touchstart", onPress, { passive: false });
+
+    // 按下/抬起的视觉反馈：只切换高亮，不发命令
+    el.addEventListener("pointerdown", activate);
     el.addEventListener("pointerup", deactivate);
     el.addEventListener("pointerleave", deactivate);
     el.addEventListener("pointercancel", deactivate);
 
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        activate();
-        callback();
-        setTimeout(deactivate, 120);
-      }
-    });
+    // 键盘：原生 button 的 Enter/Space 会自动合成 click，只给 div[role=button] 补
+    if (!isNativeButton) {
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onPress(e);
+        }
+      });
+    }
   }
 
   _callService(domain, service, payload, entityId) {

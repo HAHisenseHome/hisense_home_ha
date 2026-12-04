@@ -12,11 +12,16 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import ConfigType
 
 from .apps import AppListManager
-from .dashboard import async_ensure_remote_images
+from .dashboard import (
+    async_delete_apps_dashboard_card,
+    async_delete_remote_dashboard_card,
+    async_ensure_remote_images,
+)
 from .const import (
     APP_LAUNCH_TYPE_AUTO,
     APP_LAUNCH_TYPE_PACKAGE,
@@ -30,6 +35,7 @@ from .const import (
     CONF_MQTT_USERNAME,
     CONF_NEW_VIEW_PATH,
     CONF_NEW_VIEW_TITLE,
+    CONF_PORT,
     CONF_VIEW_PATH,
     DOMAIN,
     KEY_MAP,
@@ -109,37 +115,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
-def _sync_frontend_debug(msg: str) -> None:
-    """同步写入前端调试日志文件（由 async_add_executor_job 调用）."""
-    try:
-        log_path = Path("/config/hisense_home_frontend.log")
-        from datetime import datetime
-
-        with log_path.open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now().isoformat()} {msg}\n")
-    except Exception:  # noqa: BLE001
-        pass
-
-
-async def _async_frontend_debug(hass: HomeAssistant, msg: str) -> None:
-    """把前端注册调试信息异步写入独立文件，避免在事件循环中直接写文件."""
-    await hass.async_add_executor_job(_sync_frontend_debug, msg)
-
-
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """注册集成自带的前端 JS 资源，让 Lovelace 能加载 custom:hisense_home-remote 卡片.
 
     HA 2026 推荐通过 Lovelace resources 注册 JS 模块（res_type=module），
     同时保留 add_extra_js_url 作为兜底；manifest.json 需要声明 frontend/http 依赖。
     """
-    await _async_frontend_debug(hass, "_async_register_frontend called")
     if hass.data.get(DOMAIN, {}).get("_frontend_registered"):
-        await _async_frontend_debug(hass, "already registered, skip")
         return
 
     frontend_dir = Path(__file__).resolve().parent / "frontend"
     if not frontend_dir.is_dir():
-        await _async_frontend_debug(hass, f"frontend dir missing: {frontend_dir}")
         _LOGGER.warning("[Frontend] 前端资源目录不存在: %s", frontend_dir)
         return
 
@@ -152,7 +138,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         )
     except OSError:
         version = "0"
-    await _async_frontend_debug(hass, f"js version={version}")
+    _LOGGER.debug("[Frontend] hisense_home.js 版本 %s", version)
 
     url = f"/hisense_home_static/hisense_home.js?v={version}"
 
@@ -160,83 +146,77 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         await hass.http.async_register_static_paths(
             [StaticPathConfig("/hisense_home_static", str(frontend_dir), False)]
         )
-        await _async_frontend_debug(hass, "static path registered")
     except Exception as exc:  # noqa: BLE001
-        await _async_frontend_debug(hass, f"register static path failed: {exc}")
         _LOGGER.warning("[Frontend] 注册静态路径失败: %s", exc)
         return
 
     # 兜底：旧版 add_extra_js_url，在 HA 2026 中部分场景仍需要
     try:
         add_extra_js_url(hass, url)
-        await _async_frontend_debug(hass, "add_extra_js_url called")
     except Exception as exc:  # noqa: BLE001
-        await _async_frontend_debug(hass, f"add_extra_js_url failed: {exc}")
+        _LOGGER.debug("[Frontend] add_extra_js_url 失败: %s", exc)
 
     async def _ensure_resource(_now=None):
         """等待 Lovelace resources 加载完成后再注册/更新 JS 模块."""
-        await _async_frontend_debug(hass, "_ensure_resource called")
         try:
             lovelace = hass.data.get("lovelace")
-            await _async_frontend_debug(hass, f"lovelace object: {lovelace is not None}")
             if lovelace is None:
-                await _async_frontend_debug(hass, "lovelace None, retry in 5s")
                 async_call_later(hass, 5, _ensure_resource)
                 return
 
             # HA 2026.5.1+ 中 hass.data["lovelace"] 是字典；旧版是 LovelaceData 对象。
             # 两种结构都要兼容，否则 resources 注册会被静默跳过。
+            # LovelaceData 的属性叫 resource_mode（不是 mode），按属性名兼容两种结构。
             if isinstance(lovelace, dict):
-                mode = lovelace.get("mode")
+                mode = lovelace.get("mode") or lovelace.get("resource_mode")
                 resources = lovelace.get("resources")
             else:
-                mode = getattr(lovelace, "mode", None)
+                mode = getattr(lovelace, "resource_mode", None)
                 resources = getattr(lovelace, "resources", None)
 
-            await _async_frontend_debug(hass, f"lovelace mode={mode}")
             if mode and mode != "storage":
-                await _async_frontend_debug(hass, "lovelace not storage mode, skip")
                 _LOGGER.info("[Frontend] Lovelace 为 YAML 模式，跳过 resources 注册")
                 hass.data[DOMAIN]["_frontend_registered"] = True
                 return
 
             if resources is None:
-                await _async_frontend_debug(hass, "lovelace has no resources, skip")
                 hass.data[DOMAIN]["_frontend_registered"] = True
                 return
 
-            # ResourceStorageCollection.async_create_item 会自动调用 _async_ensure_loaded，
-            # 无需等待 loaded 标志变成 True，避免某些情况下一直等待导致资源注册被跳过。
-            await _async_frontend_debug(hass, f"resources loaded={resources.loaded}")
+            # DictStorageCollection 在首次访问时还没读盘，async_items() 会返回空列表，
+            # 导致每次启动都判定“没有资源”而新建一条（重复条目就是这么堆出来的）。
+            # async_get_info() 内部会 await _async_ensure_loaded，先调它把数据读进来。
+            await resources.async_get_info()
 
+            # 历史版本每次启动都会新增一条资源，导致 lovelace_resources 里堆出多条
+            # 同域资源（旧 ?v= 的模块同样会被浏览器加载，旧 CSS/旧逻辑会跟新版打架，
+            # 表现为“改了样式却没生效”）。这里收敛成只保留当前版本那一条：
+            # 与目标 url 完全一致的复用它，其余的一律删掉，一条都没有才新建。
             existing = [
                 r
                 for r in resources.async_items()
                 if r["url"].startswith("/hisense_home_static/")
             ]
-            await _async_frontend_debug(hass, f"existing resources count={len(existing)}")
-            if existing:
-                for r in existing:
-                    await resources.async_update_item(
-                        r["id"],
-                        {"res_type": "module", "url": url},
-                    )
-                await _async_frontend_debug(hass, "resources updated")
-                _LOGGER.info(
-                    "[Frontend] 已更新 hisense_home.js 前端资源，版本 %s", version
-                )
-            else:
+            kept = False
+            removed = 0
+            for r in existing:
+                if not kept and r["url"] == url:
+                    kept = True
+                    continue
+                await resources.async_delete_item(r["id"])
+                removed += 1
+            if not kept:
                 await resources.async_create_item(
                     {"res_type": "module", "url": url}
                 )
-                await _async_frontend_debug(hass, "resource created")
-                _LOGGER.info(
-                    "[Frontend] 已注册 hisense_home.js 前端资源，版本 %s", version
-                )
+            _LOGGER.info(
+                "[Frontend] hisense_home.js 前端资源就绪，版本 %s（清理重复/过期 %s 条）",
+                version,
+                removed,
+            )
 
             hass.data[DOMAIN]["_frontend_registered"] = True
         except Exception as exc:  # noqa: BLE001
-            await _async_frontend_debug(hass, f"ensure resource exception: {exc}")
             _LOGGER.warning("[Frontend] 注册 Lovelace 资源失败: %s", exc)
 
     await _ensure_resource()
@@ -258,7 +238,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     host = entry.data[CONF_HOST]
     mqtt_username = entry.data[CONF_MQTT_USERNAME]
     mqtt_password = entry.data[CONF_MQTT_PASSWORD]
-    port = MQTT_PORT  # 始终使用 TLS 端口
+    port = entry.data.get(CONF_PORT, MQTT_PORT)  # mDNS TXT port，37771 为保底值
     command_topic = MQTT_TOPIC_COMMAND.format(device_id=device_id)
 
     # app_manager：应用列表缓存与 getapps/launchapp 调度（remote 建连后注入发布通道）
@@ -380,13 +360,38 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unload_ok
 
 
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """配置项被真正删除时，清理本集成写入仪表盘的卡片.
+
+    只能放在这里：async_will_remove_from_hass 在 HA 重启 / 集成重载 /
+    实体重载时同样会被调用，若在那里删除卡片，而重建只发生在绑定流程中，
+    重启一次仪表盘就会变成空白页。
+    """
+    ent_reg = er.async_get(hass)
+    for entity in list(ent_reg.entities.values()):
+        if entity.config_entry_id != entry.entry_id:
+            continue
+        try:
+            if entity.entity_id.startswith("remote."):
+                await async_delete_remote_dashboard_card(hass, entity.entity_id)
+            elif entity.entity_id.startswith("media_player."):
+                await async_delete_apps_dashboard_card(hass, entity.entity_id)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning(
+                "[Dashboard] 删除配置项时清理 %s 的卡片失败: %s",
+                entity.entity_id, exc,
+            )
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """迁移旧版本配置项.
 
     版本 3 -> 4：增加仪表盘卡片相关字段，旧条目默认不再自动添加卡片，
     避免升级后突然修改用户仪表盘布局。
+    版本 4 -> 5：条目增加 port（电视端 mDNS TXT 广播的 MQTT 端口），
+    旧条目一律按 37771 保底值补齐。
     """
-    if entry.version >= 4:
+    if entry.version >= 5:
         return True
 
     data = {**entry.data}
@@ -396,7 +401,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data.setdefault(CONF_VIEW_PATH, None)
         data.setdefault(CONF_NEW_VIEW_TITLE, None)
         data.setdefault(CONF_NEW_VIEW_PATH, None)
+    if entry.version < 5:
+        data.setdefault(CONF_PORT, MQTT_PORT)
 
-    hass.config_entries.async_update_entry(entry, data=data, version=4)
-    _LOGGER.info("Migrated hisense_home config entry %s to version 4", entry.entry_id)
+    hass.config_entries.async_update_entry(entry, data=data, version=5)
+    _LOGGER.info("Migrated hisense_home config entry %s to version 5", entry.entry_id)
     return True
