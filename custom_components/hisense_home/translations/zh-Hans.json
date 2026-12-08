@@ -4,57 +4,57 @@
     "step": {
       "select_device": {
         "title": "选择电视",
-        "description": "已通过 mDNS 扫描到多台运行 HomeLink 服务的电视，请选择要添加的电视。\n\n以下电视已绑定、无法重复添加：\n{bound_devices}",
+        "description": "已自动发现多台支持 HisenseHome 的电视，请选择要添加的设备。{bound_section}",
         "data": {
           "device": "电视"
         }
       },
       "manual_ip": {
         "title": "手动输入电视 IP",
-        "description": "已扫描电视，但连接 HomeLink 失败。请打开电视端 HomeLink 后再试。\n\n如果电视已打开 HomeLink 但仍未扫描到，也可手动输入电视 IP 地址继续绑定。",
+        "description": "{context_section}若电视未被自动发现，可在此手动输入 IP 地址绑定。",
         "data": {
           "host": "电视 IP 地址"
         }
       },
       "pin": {
         "title": "输入 PIN 码",
-        "description": "请在电视端打开 HomeLink 应用获取 PIN 码并输入。",
+        "description": "请在电视端打开 HisenseHome，查看 PIN 码后输入。",
         "data": {
           "pin": "电视端 PIN 码"
         }
       },
       "dashboard": {
         "title": "选择仪表盘",
-        "description": "请选择遥控器卡片放在哪里。默认「新建独立仪表盘」会按「<电视名称>遥控器 (<MAC 后四位>)」命名并新建一个仪表盘（取有线 MAC 后四位，没有有线时取无线；地址形如 /tv-remote-a1b2/remote，取不到 MAC 时退回 /tv-remote/remote），不会改动你现有的仪表盘；也可以选一个已有 storage 仪表盘（卡片放入其第一个已有视图，没有视图时自动新建），或选「跳过，不添加到仪表盘」。",
+        "description": "请选择遥控器卡片的放置位置：\n\n- **{own_action}**：{own_hint}。\n- **其他仪表盘**：写入该仪表盘的第一个标签页，没有标签页时自动新建。\n- **跳过**：只绑定电视，不添加卡片。",
         "data": {
-          "dashboard_choice": "目标仪表盘"
+          "dashboard_choice": "\u200b"
         }
       }
     },
     "error": {
-      "invalid_pin": "PIN 码验证失败，请确认 PIN 码是否正确",
-      "already_bound": "该电视已绑定，无法重复添加。如需重新绑定，请先删除已有条目。",
-      "cannot_connect": "无法连接到该 IP 的 HomeLink MQTT 端口，请确认 IP 地址正确且电视端 HomeLink 已运行。"
+      "invalid_pin": "PIN 码不正确，请重新输入。",
+      "already_bound": "该电视已绑定，如需重新绑定请先删除已有条目。",
+      "cannot_connect": "无法连接该 IP 上的 HisenseHome 服务，请确认 IP 地址正确且电视端服务已运行。"
     },
     "abort": {
-      "already_in_progress": "该集成有一个尚未完成的配置流程，请先完成或取消后再试。\n\n如果界面上没有看到进行中的流程，说明此前添加时留下了残留（直接关闭页面不会取消流程），重启 Home Assistant 后即可重新添加。",
-      "already_configured": "该设备已配置",
+      "already_in_progress": "已有未完成的 Hisense Home 添加流程。请回到「设置 → 设备与服务」，点击「正在配置」卡片继续填写或取消；若找不到该卡片，重启 Home Assistant 清除残留流程后重试。",
+      "already_configured": "该设备已配置。",
       "all_devices_bound": "以下电视均已绑定，无需重复添加：\n{bound_devices}",
-      "no_mdns_response": "mDNS 扫描在 5 秒内未发现任何 HomeLink 电视（_hitv-homelink-mqtt._tcp）。请确认电视已开机且 HomeLink 服务正在运行；若使用 Docker，请使用 host 网络模式并允许 5353/UDP。",
-      "no_homelink_device": "已扫描到电视，但连接 HomeLink 失败。请打开电视端 HomeLink 后再试。",
-      "scan_failed": "无法访问 mDNS（zeroconf）服务，扫描未能开始。请确认 Home Assistant 的 zeroconf 集成正常、UDP 5353 未被占用或拦截。",
-      "invalid_discovery": "未能从电视的 mDNS 广播中取得 IPv4 地址或 deviceId（TXT id）。",
-      "not_supported": "发现的电视未在其广播的端口上监听 HomeLink MQTT 服务。"
+      "no_mdns_response": "5 秒内未发现可用的 HisenseHome 电视。请确认电视已开机且 HisenseHome 服务已开启；Docker 环境需使用 host 网络模式。",
+      "no_HisenseHome_device": "已发现电视，但无法连接 HisenseHome 服务，请确认电视端服务已开启。",
+      "scan_failed": "自动发现功能不可用，无法开始扫描。请确认 Home Assistant 的网络发现服务正常，相关端口未被占用或拦截。",
+      "invalid_discovery": "未能从电视的广播信息中获取 IP 地址或设备标识。",
+      "not_supported": "该电视未在广播的端口上提供 HisenseHome 服务。"
     }
   },
   "services": {
     "send_command": {
       "name": "发送按键",
-      "description": "通过 MQTT 向指定电视发送按键指令。",
+      "description": "向指定电视发送按键指令。",
       "fields": {
         "device_id": {
           "name": "电视",
-          "description": "目标电视的 device_id 或 entity_id（从状态页或日志中复制即可）。"
+          "description": "目标电视的 device_id 或 entity_id（可从状态页或日志获取）。"
         },
         "command": {
           "name": "按键",
@@ -64,25 +64,25 @@
     },
     "launch_app": {
       "name": "启动应用",
-      "description": "在指定电视上启动应用（可填应用名或包名）。",
+      "description": "在指定电视上启动应用，支持应用名称或包名。",
       "fields": {
         "device_id": {
           "name": "电视",
-          "description": "目标电视的 device_id 或 entity_id（从状态页或日志中复制即可）。"
+          "description": "目标电视的 device_id 或 entity_id（可从状态页或日志获取）。"
         },
         "app_id": {
           "name": "应用",
-          "description": "应用名（如爱奇艺）或包名（com.qiyi.video）。"
+          "description": "应用名称或包名，如 爱奇艺 / com.qiyi.video。"
         }
       }
     },
     "refresh_apps": {
       "name": "刷新应用列表",
-      "description": "重新向电视请求应用列表，并重写仪表盘里的应用宫格。",
+      "description": "重新向电视请求应用列表，并更新仪表盘中的应用宫格。",
       "fields": {
         "device_id": {
           "name": "电视",
-          "description": "目标电视的 device_id 或 entity_id（从状态页或日志中复制即可）。"
+          "description": "目标电视的 device_id 或 entity_id（可从状态页或日志获取）。"
         }
       }
     }

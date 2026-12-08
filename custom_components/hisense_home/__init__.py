@@ -21,6 +21,7 @@ from .dashboard import (
     async_delete_apps_dashboard_card,
     async_delete_remote_dashboard_card,
     async_ensure_remote_images,
+    async_get_state_store,
 )
 from .const import (
     APP_LAUNCH_TYPE_AUTO,
@@ -313,7 +314,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.info("Launching app on TV %s: %s (%s)", target, app_id, launch_type)
         if not await manager.async_launch_app(app_id, launch_type):
             raise HomeAssistantError(
-                f"启动应用失败：电视 {target} 的 MQTT 通道未就绪（请检查连接状态）"
+                f"启动应用失败：电视 {target} 的连接尚未就绪（请检查连接状态）"
             )
 
     async def handle_refresh_apps(call) -> None:
@@ -381,6 +382,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 "[Dashboard] 删除配置项时清理 %s 的卡片失败: %s",
                 entity.entity_id, exc,
             )
+
+    # 顺手清掉持久化的落地记录，避免条目删了记录还在
+    try:
+        await async_get_state_store(hass).async_remove(entry.entry_id)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("[Dashboard] 清理仪表盘落地记录失败: %s", exc)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

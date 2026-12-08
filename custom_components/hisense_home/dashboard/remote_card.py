@@ -45,7 +45,7 @@ async def async_create_remote_dashboard_card(
     view_path: str | None = None,
     new_view_title: str | None = None,
     new_view_path: str | None = None,
-) -> bool:
+) -> str | None:
     """为指定 remote 实体在 storage 仪表盘中创建/追加遥控器 section.
 
     行为：
@@ -57,7 +57,7 @@ async def async_create_remote_dashboard_card(
       - 若目标视图中已存在该实体的遥控器 section，则替换而非重复添加。
 
     Returns:
-        True 表示至少一个仪表盘已更新，False 表示本次未处理（可重试）。
+        写入成功的仪表盘 url_path；None 表示本次未成功（调用方可重试）。
     """
     _LOGGER.info(
         "[Dashboard] 开始为 %s (%s) 创建遥控器卡片", device_name, entity_id
@@ -79,7 +79,7 @@ async def async_create_remote_dashboard_card(
         dashboard_id,
     )
     if candidates is None:
-        return False
+        return None
 
     # 如果用户指定了 dashboard_id，只操作该仪表盘
     if dashboard_id is not None:
@@ -91,13 +91,14 @@ async def async_create_remote_dashboard_card(
             _LOGGER.warning(
                 "[Dashboard] 未找到指定的仪表盘 %s，跳过", dashboard_id
             )
-            return False
+            return None
         _LOGGER.info(
             "[Dashboard] 匹配到目标仪表盘: %s", target[0]
         )
         candidates = [target]
 
     updated_any = False
+    used_url_path: str | None = None
     for dash_id, dash in candidates:
         updated = await _async_update_dashboard(
             hass,
@@ -112,8 +113,10 @@ async def async_create_remote_dashboard_card(
         )
         if updated:
             updated_any = True
+            if used_url_path is None:
+                used_url_path = dash_id
 
-    return updated_any
+    return used_url_path if updated_any else None
 
 
 async def async_delete_remote_dashboard_card(
@@ -156,7 +159,7 @@ async def async_get_dashboard_choices(
         本列表里，也无法写入卡片。
 
     Returns:
-        每个元素包含 dashboard_id、dashboard_title、label。
+        每个元素包含 dashboard_id、url_path、dashboard_title、label。
     """
     candidates = _get_storage_dashboard_candidates(hass)
     if candidates is None:
@@ -182,8 +185,12 @@ async def async_get_dashboard_choices(
         dash_title = _dashboard_display_title(dash_id, dash)
         choices.append({
             "dashboard_id": dash_id,
+            # config_flow 用 url_path 判定「这台电视的专属盘已存在」，
+            # 从而把默认项显示成「使用已有仪表盘」而非「新建」。
+            "url_path": getattr(dash, "url_path", None) or dash_id,
             "dashboard_title": dash_title,
-            "label": f"{dash_title} ({dash_id})",
+            # 只展示标题：url_path 由 HA 自动生成，对用户无意义
+            "label": dash_title,
         })
 
     return choices
@@ -389,10 +396,10 @@ async def _async_create_own_dashboard_card(
     entry: ConfigEntry,
     entity_id: str,
     device_name: str,
-) -> bool:
+) -> str | None:
     """新建独立遥控器仪表盘并写入遥控器卡片.
 
-    仪表盘名称按「<DLNA 电视名称>遥控器 (<MAC 后四位>)」生成，url_path 也带上
+    仪表盘名称按「<DLNA 电视名称> (<MAC 后四位>)」生成，url_path 也带上
     MAC 后四位（/tv-remote-<后四位>/remote），这样每台电视各占一个侧边栏入口。
     早期版本固定写 /tv-remote，若该盘里已有本实体的卡片就继续复用它（只改标题），
     避免升级后侧边栏出现两个入口。
@@ -413,12 +420,12 @@ async def _async_create_own_dashboard_card(
 
     dash = await async_create_new_dashboard(hass, title, url_path)
     if dash is None:
-        return False
+        return None
 
     # 标题口径可能随版本变化（例如新增 MAC 后四位），每次写入时对齐一次
     await _async_sync_dashboard_title(hass, url_path, title)
 
-    return await _async_update_dashboard(
+    updated = await _async_update_dashboard(
         hass,
         entry,
         url_path,
@@ -426,9 +433,25 @@ async def _async_create_own_dashboard_card(
         entity_id,
         device_name,
         view_path=DASHBOARD_NEW_VIEW_PATH,
-        new_view_title=DASHBOARD_NEW_VIEW_TITLE,
+        # 视图标题与侧边栏（仪表盘标题）保持一致，避免左侧显示「TV15 (4637)」
+        # 而页面内标题还是「电视遥控」两套文案。
+        new_view_title=title,
         new_view_path=DASHBOARD_NEW_VIEW_PATH,
     )
+    return url_path if updated else None
+
+
+def own_dashboard_exists(hass: HomeAssistant, url_path: str | None) -> bool:
+    """判断记录里的 url_path 是否仍登记为可用的 storage 仪表盘.
+
+    供重启后的持久化判定使用：盘还在就跳过重建；盘被用户删了才重建。
+    """
+    if not url_path:
+        return False
+    candidates = _get_storage_dashboard_candidates(hass)
+    if not candidates:
+        return False
+    return any(dash_id == url_path for dash_id, _ in candidates)
 
 
 async def _async_dashboard_has_remote_card(
@@ -600,6 +623,20 @@ async def _async_update_dashboard(
     if not isinstance(view, dict):
         _LOGGER.warning("[Dashboard] 仪表盘 %s 视图格式异常，跳过", dash_id)
         return False
+
+    # 视图标题对齐仪表盘标题：只在仍是旧默认「电视遥控」时改一次，
+    # 用户手动改过的标题不覆盖；url_path 不变，侧边栏入口不受影响。
+    desired_view_title = new_view_title or DASHBOARD_VIEW_TITLE
+    if (
+        view.get("path") in (DASHBOARD_NEW_VIEW_PATH, DASHBOARD_VIEW_PATH)
+        and view.get("title") in (DASHBOARD_VIEW_TITLE, DASHBOARD_NEW_VIEW_TITLE)
+        and view.get("title") != desired_view_title
+    ):
+        _LOGGER.info(
+            "[Dashboard] 仪表盘 %s 视图标题 %s -> %s",
+            dash_id, view.get("title"), desired_view_title,
+        )
+        view["title"] = desired_view_title
 
     # 确保是 sections 视图
     if view.get("type") != "sections":

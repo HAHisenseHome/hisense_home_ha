@@ -6,7 +6,6 @@ import re
 
 from .const import (
     DASHBOARD_NEW_URL_PATH,
-    DASHBOARD_TITLE_SUFFIX,
     FALLBACK_DEVICE_NAME,
 )
 
@@ -37,12 +36,12 @@ def build_dashboard_title(
     device_name: str | None,
     device_id: str | None,
 ) -> str:
-    """按「<DLNA 名称>遥控器 (<MAC 后四位>)」拼出仪表盘名称.
+    """按「<DLNA 名称> (<MAC 后四位>)」拼出仪表盘名称.
 
     同一家庭可能有多台同型号电视，DLNA 名称会完全一样，因此用网卡 MAC
     后四位做区分；IP 会变、且用户家里更习惯看短后缀。
     """
-    title = f"{display_device_name(device_name)}{DASHBOARD_TITLE_SUFFIX}"
+    title = display_device_name(device_name)
     suffix = mac_suffix(device_id)
     return f"{title} ({suffix})" if suffix else title
 

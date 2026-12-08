@@ -37,7 +37,13 @@ from .const import (
     MQTT_RECONNECT_INTERVAL,
 )
 from .apps import AppListManager
-from .dashboard import async_create_remote_dashboard_card
+from .dashboard import (
+    DASHBOARD_NEW_ID,
+    DASHBOARD_NEW_VIEW_PATH,
+    async_create_remote_dashboard_card,
+    async_get_state_store,
+    own_dashboard_exists,
+)
 from .discovery import async_find_homelink_host
 from .mqtt import TVMQTTClient
 
@@ -275,6 +281,30 @@ class TVRemote(RemoteEntity):
             new_view_title = self._entry.data.get(CONF_NEW_VIEW_TITLE)
             new_view_path = self._entry.data.get(CONF_NEW_VIEW_PATH)
 
+            # 「新建独立仪表盘」模式：先看上次启动记下的落地结果。
+            # 记录里的盘还在就跳过（不再重写视图、不会把用户删掉的盘复活）；
+            # 记录里的盘已不存在就当做用户主动删除，同样跳过，不自动重建
+            # （想恢复就删掉该条目重新添加，会按当次 deviceId 重新建盘）。
+            state_store = async_get_state_store(self.hass)
+            if dashboard_id == DASHBOARD_NEW_ID:
+                recorded = await state_store.async_get(self._entry.entry_id)
+                recorded_url_path = (recorded or {}).get("url_path")
+                if recorded_url_path:
+                    if own_dashboard_exists(self.hass, recorded_url_path):
+                        _LOGGER.info(
+                            "[Dashboard] %s 的仪表盘 %s 仍存在，跳过重建",
+                            self.entity_id, recorded_url_path,
+                        )
+                    else:
+                        _LOGGER.info(
+                            "[Dashboard] %s 的仪表盘 %s 已不存在，视为用户"
+                            "已删除，不再自动重建（如需恢复请重新添加该设备）",
+                            self.entity_id, recorded_url_path,
+                        )
+                    entry_data["dashboard_created"] = True
+                    entry_data["remote_entity_id"] = self.entity_id
+                    return
+
             _LOGGER.info(
                 "[Dashboard] 准备写入参数: dashboard_id=%s, view_path=%s, "
                 "new_view_title=%s, new_view_path=%s",
@@ -285,7 +315,7 @@ class TVRemote(RemoteEntity):
                 _LOGGER.info(
                     "[Dashboard] 第 %s 次为 %s 创建卡片", attempt + 1, self.entity_id
                 )
-                success = await async_create_remote_dashboard_card(
+                used_url_path = await async_create_remote_dashboard_card(
                     self.hass,
                     self._entry,
                     self.entity_id,
@@ -296,12 +326,21 @@ class TVRemote(RemoteEntity):
                     new_view_path=new_view_path,
                 )
                 _LOGGER.info(
-                    "[Dashboard] 第 %s 次创建结果: success=%s",
-                    attempt + 1, success,
+                    "[Dashboard] 第 %s 次创建结果: url_path=%s",
+                    attempt + 1, used_url_path,
                 )
-                if success:
+                if used_url_path:
                     entry_data["dashboard_created"] = True
                     entry_data["remote_entity_id"] = self.entity_id
+                    if dashboard_id == DASHBOARD_NEW_ID:
+                        await state_store.async_set(
+                            self._entry.entry_id,
+                            {
+                                "url_path": used_url_path,
+                                "view_path": view_path or DASHBOARD_NEW_VIEW_PATH,
+                                "entity_id": self.entity_id,
+                            },
+                        )
                     _LOGGER.info(
                         "[Dashboard] %s 遥控器卡片创建成功", self.entity_id
                     )
@@ -527,7 +566,7 @@ class TVRemote(RemoteEntity):
         都无法送达；集成不再提供远程开机能力。
         """
         raise HomeAssistantError(
-            "本集成不支持远程开机：电视关机后 MQTT 通道不存在，"
+            "本集成不支持远程开机：电视关机后与电视的连接不存在，"
             "请用电视遥控器或机身按键开机"
         )
 
@@ -550,8 +589,8 @@ class TVRemote(RemoteEntity):
     async def async_learn_command(self, **kwargs) -> None:
         """学习按键——不支持，显式报错."""
         raise HomeAssistantError(
-            "电视不支持学习按键：本集成通过 MQTT 直接发送 KEY_* 按键名，"
-            "无需学习红外码。可用按键见 const.py 的 KEY_* 常量。"
+            "电视不支持学习按键：本集成直接向电视发送按键名，无需学习红外码。"
+            "可用按键如 KEY_OK、KEY_POWER。"
         )
 
     async def async_delete_command(self, **kwargs) -> None:

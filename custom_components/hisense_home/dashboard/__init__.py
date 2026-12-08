@@ -10,6 +10,7 @@
   images.py       —— 遥控器圆盘图片部署到 <config>/www
   remote_card.py  —— 遥控器卡片 + 遥控器侧仪表盘写入
   apps_card.py    —— 应用宫格卡片（单向依赖 remote_card）
+  state.py        —— 仪表盘落地结果的持久化（重启后不重建已存在的盘）
 """
 from .apps_card import (
     async_create_apps_dashboard_card,
@@ -24,7 +25,6 @@ from .const import (
     DASHBOARD_NEW_VIEW_PATH,
     DASHBOARD_NEW_VIEW_TITLE,
     DASHBOARD_THEME,
-    DASHBOARD_TITLE_SUFFIX,
     DASHBOARD_VIEW_PATH,
     DASHBOARD_VIEW_TITLE,
     FALLBACK_DEVICE_NAME,
@@ -44,7 +44,9 @@ from .remote_card import (
     async_get_dashboard_choices,
     async_get_view_choices,
     async_patch_remote_card_media_player,
+    own_dashboard_exists,
 )
+from .state import DashboardStateStore, async_get_state_store
 
 __all__ = [
     # 常量
@@ -56,7 +58,6 @@ __all__ = [
     "DASHBOARD_NEW_VIEW_PATH",
     "DASHBOARD_NEW_VIEW_TITLE",
     "DASHBOARD_THEME",
-    "DASHBOARD_TITLE_SUFFIX",
     "DASHBOARD_VIEW_PATH",
     "DASHBOARD_VIEW_TITLE",
     "FALLBACK_DEVICE_NAME",
@@ -75,6 +76,10 @@ __all__ = [
     "async_get_dashboard_choices",
     "async_get_view_choices",
     "async_patch_remote_card_media_player",
+    "own_dashboard_exists",
+    # 持久化
+    "DashboardStateStore",
+    "async_get_state_store",
     # 应用宫格
     "async_create_apps_dashboard_card",
     "async_delete_apps_dashboard_card",

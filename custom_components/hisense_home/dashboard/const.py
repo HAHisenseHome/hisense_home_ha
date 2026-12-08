@@ -33,7 +33,6 @@ DASHBOARD_NEW_URL_PATH = "tv-remote"
 DASHBOARD_NEW_VIEW_TITLE = "电视遥控"
 DASHBOARD_NEW_VIEW_PATH = "remote"
 
-# 新建仪表盘的命名口径：<DLNA 电视名称>遥控器 (<MAC 后四位>)
+# 新建仪表盘的命名口径：<DLNA 电视名称> (<MAC 后四位>)
 # 后缀取有线网卡 MAC 后四位，没有有线时取无线，都没有则省略括号。
-DASHBOARD_TITLE_SUFFIX = "遥控器"
 FALLBACK_DEVICE_NAME = "电视"
