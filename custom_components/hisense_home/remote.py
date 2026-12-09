@@ -38,11 +38,18 @@ from .const import (
 )
 from .apps import AppListManager
 from .dashboard import (
+    CARD_EXISTS,
+    DASHBOARD_EXISTS,
     DASHBOARD_NEW_ID,
+    DASHBOARD_NEW_URL_PATH,
     DASHBOARD_NEW_VIEW_PATH,
+    RECORD_STATE_CREATED,
+    RECORD_STATE_DISMISSED,
+    VIEW_EXISTS,
     async_create_remote_dashboard_card,
     async_get_state_store,
-    own_dashboard_exists,
+    async_inspect_dashboard_card,
+    build_dashboard_url_path,
 )
 from .discovery import async_find_homelink_host
 from .mqtt import TVMQTTClient
@@ -249,8 +256,95 @@ class TVRemote(RemoteEntity):
                     "[Apps] %s 应用列表轮询出错", self._device_id
                 )
 
+    async def _async_probe_dashboard_target(
+        self,
+        dashboard_id: str | None,
+        view_path: str | None,
+    ) -> tuple[str, str] | None:
+        """无落地记录时探测目标仪表盘，决定「跳过」还是要继续写卡.
+
+        老版本只把写入结果记在内存（entry_data["dashboard_created"]）里，重启即
+        丢，所以升级后的首次启动会走到这里。此时仅凭「记录为空」无法区分
+        「首次写入」与「用户已经删过卡片」，只能去看仪表盘的真实状态：
+
+          - 目标视图里还有本实体的遥控器 section → 之前就写过，
+                                                    补记 created 后跳过；
+          - 盘和视图都在、但没有该 section       → 用户主动删了卡片，
+                                                    记 dismissed 后跳过；
+          - 盘不存在                             → 首次绑定（或用户把盘删了），
+                                                    返回 None 让调用方建盘写卡。
+
+        Returns:
+            (url_path, state)：命中上述判定，按该状态落记录并结束本次写入；
+            None：目标盘里没有可判定的事实，按原流程建盘/写卡。
+        """
+        entity_id = self.entity_id
+
+        if dashboard_id == DASHBOARD_NEW_ID:
+            device_id = self._entry.data.get(CONF_DEVICE_ID)
+            target = build_dashboard_url_path(device_id)
+            # 旧版本固定写 /tv-remote，存量条目升级后仍优先复用那里的卡片
+            probe_targets = [target]
+            if target != DASHBOARD_NEW_URL_PATH:
+                probe_targets.append(DASHBOARD_NEW_URL_PATH)
+
+            dismissed_url_path: str | None = None
+            for url_path in probe_targets:
+                info = await async_inspect_dashboard_card(
+                    self.hass, url_path, entity_id, DASHBOARD_NEW_VIEW_PATH
+                )
+                if info[CARD_EXISTS]:
+                    _LOGGER.info(
+                        "[Dashboard] %s 的遥控器卡片已在仪表盘 %s 中，"
+                        "补记落地结果后跳过写入",
+                        entity_id, url_path,
+                    )
+                    return url_path, RECORD_STATE_CREATED
+                if info[DASHBOARD_EXISTS] and info[VIEW_EXISTS]:
+                    dismissed_url_path = url_path
+
+            if dismissed_url_path is not None:
+                _LOGGER.info(
+                    "[Dashboard] 仪表盘 %s 的 %s 视图里已没有 %s 的卡片，"
+                    "视为用户主动删除，不再补回（如需恢复请重新添加该设备）",
+                    dismissed_url_path, DASHBOARD_NEW_VIEW_PATH, entity_id,
+                )
+                return dismissed_url_path, RECORD_STATE_DISMISSED
+            return None
+
+        if dashboard_id is None:
+            # 老条目「写进所有仪表盘」的形态：没有唯一目标可判定，保持原逻辑
+            return None
+
+        # 写进用户指定的已有仪表盘：盘还在就当作首次写入，盘没了说明用户删了
+        info = await async_inspect_dashboard_card(
+            self.hass, dashboard_id, entity_id, view_path
+        )
+        if info[CARD_EXISTS]:
+            _LOGGER.info(
+                "[Dashboard] %s 的遥控器卡片已在仪表盘 %s 中，"
+                "补记落地结果后跳过写入",
+                entity_id, dashboard_id,
+            )
+            return dashboard_id, RECORD_STATE_CREATED
+        if not info[DASHBOARD_EXISTS]:
+            _LOGGER.info(
+                "[Dashboard] 目标仪表盘 %s 已不存在，不再为 %s 写入卡片",
+                dashboard_id, entity_id,
+            )
+            return dashboard_id, RECORD_STATE_DISMISSED
+        return None
+
     async def _async_ensure_dashboard_card(self) -> None:
-        """首次加载时，按用户在 config_flow 中的选择创建遥控器卡片."""
+        """首次加载时，按用户在 config_flow 中的选择创建遥控器卡片.
+
+        重启后是否要动仪表盘，完全由 .storage 里的落地记录决定：
+          - 有记录 → 一律跳过。卡片/仪表盘被用户删掉也不补，想恢复就删条目
+            重新添加；
+          - 无记录（老版本升级上来）→ 先探测目标盘里有没有本实体的卡片，
+            有就补记一条 created，盘和视图都在但卡片不在就记 dismissed，
+            只有盘不存在时才真正建盘写卡。
+        """
         try:
             entry_data = self.hass.data[DOMAIN][self._entry.entry_id]
             _LOGGER.info(
@@ -281,29 +375,53 @@ class TVRemote(RemoteEntity):
             new_view_title = self._entry.data.get(CONF_NEW_VIEW_TITLE)
             new_view_path = self._entry.data.get(CONF_NEW_VIEW_PATH)
 
-            # 「新建独立仪表盘」模式：先看上次启动记下的落地结果。
-            # 记录里的盘还在就跳过（不再重写视图、不会把用户删掉的盘复活）；
-            # 记录里的盘已不存在就当做用户主动删除，同样跳过，不自动重建
-            # （想恢复就删掉该条目重新添加，会按当次 deviceId 重新建盘）。
+            # 重启后是否要动仪表盘，只看 .storage 里的落地记录（不分条目形态）：
+            # 有记录就跳过；无记录则先探测目标盘，避免把用户删掉的卡片写回去。
             state_store = async_get_state_store(self.hass)
-            if dashboard_id == DASHBOARD_NEW_ID:
-                recorded = await state_store.async_get(self._entry.entry_id)
-                recorded_url_path = (recorded or {}).get("url_path")
-                if recorded_url_path:
-                    if own_dashboard_exists(self.hass, recorded_url_path):
-                        _LOGGER.info(
-                            "[Dashboard] %s 的仪表盘 %s 仍存在，跳过重建",
-                            self.entity_id, recorded_url_path,
-                        )
-                    else:
-                        _LOGGER.info(
-                            "[Dashboard] %s 的仪表盘 %s 已不存在，视为用户"
-                            "已删除，不再自动重建（如需恢复请重新添加该设备）",
-                            self.entity_id, recorded_url_path,
-                        )
-                    entry_data["dashboard_created"] = True
-                    entry_data["remote_entity_id"] = self.entity_id
-                    return
+
+            async def _record_dashboard_result(
+                url_path: str | None, state: str
+            ) -> None:
+                """落一条落地记录，并标记本次启动不再处理该条目."""
+                entry_data["dashboard_created"] = True
+                entry_data["remote_entity_id"] = self.entity_id
+                try:
+                    await state_store.async_set(
+                        self._entry.entry_id,
+                        {
+                            "url_path": url_path,
+                            "view_path": view_path or DASHBOARD_NEW_VIEW_PATH,
+                            "entity_id": self.entity_id,
+                            "state": state,
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _LOGGER.warning(
+                        "[Dashboard] 写入 %s 的落地记录失败: %s",
+                        self._entry.entry_id, exc,
+                    )
+
+            # 有记录就永不再写：卡片被删、盘被删都不补回
+            record = await state_store.async_get(self._entry.entry_id)
+            if record is not None:
+                entry_data["dashboard_created"] = True
+                entry_data["remote_entity_id"] = self.entity_id
+                _LOGGER.info(
+                    "[Dashboard] %s 已有落地记录（state=%s, url_path=%s），"
+                    "跳过；卡片被删除也不会自动补回，如需恢复请重新添加该设备",
+                    self.entity_id,
+                    record.get("state") or RECORD_STATE_CREATED,
+                    record.get("url_path"),
+                )
+                return
+
+            # 无记录：先探目标盘的真实状态，区分首次写入与用户已删卡
+            probe = await self._async_probe_dashboard_target(
+                dashboard_id, view_path
+            )
+            if probe is not None:
+                await _record_dashboard_result(*probe)
+                return
 
             _LOGGER.info(
                 "[Dashboard] 准备写入参数: dashboard_id=%s, view_path=%s, "
@@ -330,17 +448,9 @@ class TVRemote(RemoteEntity):
                     attempt + 1, used_url_path,
                 )
                 if used_url_path:
-                    entry_data["dashboard_created"] = True
-                    entry_data["remote_entity_id"] = self.entity_id
-                    if dashboard_id == DASHBOARD_NEW_ID:
-                        await state_store.async_set(
-                            self._entry.entry_id,
-                            {
-                                "url_path": used_url_path,
-                                "view_path": view_path or DASHBOARD_NEW_VIEW_PATH,
-                                "entity_id": self.entity_id,
-                            },
-                        )
+                    await _record_dashboard_result(
+                        used_url_path, RECORD_STATE_CREATED
+                    )
                     _LOGGER.info(
                         "[Dashboard] %s 遥控器卡片创建成功", self.entity_id
                     )

@@ -10,12 +10,18 @@ hass.data 里，HA 一重启就丢，于是每个条目每次启动都会重跑�
   3. 每次重启都重写一遍视图结构（section 替换、主题写回）。
 
 这里把"这个配置项最终落在哪个 url_path / 视图"落到 .storage 里：重启后先读
-记录，记录里的盘还在就直接跳过（不重写视图）；记录里的盘已不存在则视为用户
-主动删除，同样不重建，避免"删了又回来"。想恢复就删掉条目重新添加。
+记录，只要**有记录就不再写任何卡片**——不管盘还在不在、卡片还在不在。于是
+  1. 用户删掉卡片后不会再被写回（这是"删了又复活"的直接修法）；
+  2. 用户删掉仪表盘后不会被重建；
+  3. 电视端 HomeLink 重装导致 deviceId 变化时，也不会每重启一次就多一个盘。
+想恢复卡片就删掉条目重新添加（async_remove_entry 会一并清掉这条记录）。
 
 存储结构（单文件，按 entry_id 分桶）：
     {"entries": {"<entry_id>": {"url_path": str, "view_path": str,
-                                "entity_id": str, "updated_at": str}}}
+                                "entity_id": str, "state": str,
+                                "updated_at": str}}}
+state 取值见 const.py 的 RECORD_STATE_CREATED / RECORD_STATE_DISMISSED：
+两种状态的重启行为一致（都跳过），只记录当初为什么停手。
 """
 from __future__ import annotations
 

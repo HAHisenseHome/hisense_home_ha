@@ -17,9 +17,11 @@ from .apps_card import (
     async_delete_apps_dashboard_card,
 )
 from .const import (
+    CARD_EXISTS,
     DASHBOARD_APPS_THEME,
     DASHBOARD_APPS_VIEW_PATH,
     DASHBOARD_APPS_VIEW_TITLE,
+    DASHBOARD_EXISTS,
     DASHBOARD_NEW_ID,
     DASHBOARD_NEW_URL_PATH,
     DASHBOARD_NEW_VIEW_PATH,
@@ -28,6 +30,9 @@ from .const import (
     DASHBOARD_VIEW_PATH,
     DASHBOARD_VIEW_TITLE,
     FALLBACK_DEVICE_NAME,
+    RECORD_STATE_CREATED,
+    RECORD_STATE_DISMISSED,
+    VIEW_EXISTS,
     VIEW_PATH_AUTO,
 )
 from .images import async_ensure_remote_images
@@ -43,16 +48,18 @@ from .remote_card import (
     async_delete_remote_dashboard_card,
     async_get_dashboard_choices,
     async_get_view_choices,
+    async_inspect_dashboard_card,
     async_patch_remote_card_media_player,
-    own_dashboard_exists,
 )
 from .state import DashboardStateStore, async_get_state_store
 
 __all__ = [
     # 常量
+    "CARD_EXISTS",
     "DASHBOARD_APPS_THEME",
     "DASHBOARD_APPS_VIEW_PATH",
     "DASHBOARD_APPS_VIEW_TITLE",
+    "DASHBOARD_EXISTS",
     "DASHBOARD_NEW_ID",
     "DASHBOARD_NEW_URL_PATH",
     "DASHBOARD_NEW_VIEW_PATH",
@@ -61,6 +68,9 @@ __all__ = [
     "DASHBOARD_VIEW_PATH",
     "DASHBOARD_VIEW_TITLE",
     "FALLBACK_DEVICE_NAME",
+    "RECORD_STATE_CREATED",
+    "RECORD_STATE_DISMISSED",
+    "VIEW_EXISTS",
     "VIEW_PATH_AUTO",
     # 命名
     "build_dashboard_title",
@@ -75,8 +85,8 @@ __all__ = [
     "async_delete_remote_dashboard_card",
     "async_get_dashboard_choices",
     "async_get_view_choices",
+    "async_inspect_dashboard_card",
     "async_patch_remote_card_media_player",
-    "own_dashboard_exists",
     # 持久化
     "DashboardStateStore",
     "async_get_state_store",

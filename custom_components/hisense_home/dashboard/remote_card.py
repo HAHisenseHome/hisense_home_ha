@@ -18,6 +18,8 @@ from homeassistant.helpers import entity_registry as er
 
 from ..const import CONF_DEVICE_ID, DOMAIN
 from .const import (
+    CARD_EXISTS,
+    DASHBOARD_EXISTS,
     DASHBOARD_NEW_ID,
     DASHBOARD_NEW_URL_PATH,
     DASHBOARD_NEW_VIEW_PATH,
@@ -25,6 +27,7 @@ from .const import (
     DASHBOARD_THEME,
     DASHBOARD_VIEW_PATH,
     DASHBOARD_VIEW_TITLE,
+    VIEW_EXISTS,
     VIEW_PATH_AUTO,
 )
 from .images import async_ensure_remote_images
@@ -441,17 +444,59 @@ async def _async_create_own_dashboard_card(
     return url_path if updated else None
 
 
-def own_dashboard_exists(hass: HomeAssistant, url_path: str | None) -> bool:
-    """判断记录里的 url_path 是否仍登记为可用的 storage 仪表盘.
+async def async_inspect_dashboard_card(
+    hass: HomeAssistant,
+    url_path: str | None = None,
+    entity_id: str | None = None,
+    view_path: str | None = None,
+) -> dict[str, bool]:
+    """只读探测某个仪表盘里本实体遥控器卡片的落地情况.
 
-    供重启后的持久化判定使用：盘还在就跳过重建；盘被用户删了才重建。
+    重启后的判定需要区分三种「卡不在」：盘没了、视图没了、卡被删了，
+    只看「有没有卡」一个布尔值是不够的（首次写入与用户删卡无法分辨）。
+
+    Args:
+        url_path: 仪表盘 url_path。
+        entity_id: 遥控器实体 ID。
+        view_path: 只检查该 path 的视图；None 表示检查所有视图。
+
+    Returns:
+        字典，键见 dashboard.const 的 DASHBOARD_EXISTS / VIEW_EXISTS /
+        CARD_EXISTS：
+          - dashboard_exists: 盘是否仍登记为可用 storage 仪表盘；
+          - view_exists: 目标视图是否存在；
+          - card_exists: 视图里是否有本集成为该实体生成的遥控器 section。
     """
-    if not url_path:
-        return False
-    candidates = _get_storage_dashboard_candidates(hass)
-    if not candidates:
-        return False
-    return any(dash_id == url_path for dash_id, _ in candidates)
+    result = {DASHBOARD_EXISTS: False, VIEW_EXISTS: False, CARD_EXISTS: False}
+    if not url_path or not entity_id:
+        return result
+
+    lovelace_data = hass.data.get(LOVELACE_DOMAIN)
+    dashboards = getattr(lovelace_data, "dashboards", {}) if lovelace_data else {}
+    dash = dashboards.get(url_path)
+    if dash is None:
+        return result
+    result[DASHBOARD_EXISTS] = True
+
+    try:
+        config = await dash.async_load(False)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("[Dashboard] 读取仪表盘 %s 失败: %s", url_path, exc)
+        return result
+    if not isinstance(config, dict):
+        return result
+
+    for view in config.get("views") or []:
+        if not isinstance(view, dict):
+            continue
+        if view_path and view.get("path") != view_path:
+            continue
+        result[VIEW_EXISTS] = True
+        for section in view.get("sections") or []:
+            if _is_remote_section(section, entity_id):
+                result[CARD_EXISTS] = True
+                return result
+    return result
 
 
 async def _async_dashboard_has_remote_card(
@@ -460,27 +505,8 @@ async def _async_dashboard_has_remote_card(
     entity_id: str,
 ) -> bool:
     """判断指定仪表盘里是否已有本集成为该实体生成的遥控器卡片."""
-    lovelace_data = hass.data.get(LOVELACE_DOMAIN)
-    dashboards = getattr(lovelace_data, "dashboards", {}) if lovelace_data else {}
-    dash = dashboards.get(url_path)
-    if dash is None:
-        return False
-
-    try:
-        config = await dash.async_load(False)
-    except Exception as exc:  # noqa: BLE001
-        _LOGGER.debug("[Dashboard] 读取仪表盘 %s 失败: %s", url_path, exc)
-        return False
-    if not isinstance(config, dict):
-        return False
-
-    for view in config.get("views", []):
-        if not isinstance(view, dict):
-            continue
-        for section in view.get("sections", []):
-            if _is_remote_section(section, entity_id):
-                return True
-    return False
+    info = await async_inspect_dashboard_card(hass, url_path, entity_id)
+    return info[CARD_EXISTS]
 
 
 async def _async_sync_dashboard_title(

@@ -36,3 +36,16 @@ DASHBOARD_NEW_VIEW_PATH = "remote"
 # 新建仪表盘的命名口径：<DLNA 电视名称> (<MAC 后四位>)
 # 后缀取有线网卡 MAC 后四位，没有有线时取无线，都没有则省略括号。
 FALLBACK_DEVICE_NAME = "电视"
+
+# 落地记录的状态：
+#   created   —— 本集成写入过遥控器卡片，重启后不再重写；
+#   dismissed —— 判定用户已主动删除卡片/仪表盘，永远不再写回。
+# 两种状态的重启行为一致（都跳过），保留状态只是为了日志可读、
+# 以及将来若要提供「恢复卡片」入口时能区分原因。
+RECORD_STATE_CREATED = "created"
+RECORD_STATE_DISMISSED = "dismissed"
+
+# async_inspect_dashboard_card() 返回字典的键
+DASHBOARD_EXISTS = "dashboard_exists"
+VIEW_EXISTS = "view_exists"
+CARD_EXISTS = "card_exists"
