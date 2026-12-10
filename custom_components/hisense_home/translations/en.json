@@ -4,85 +4,83 @@
     "step": {
       "select_device": {
         "title": "Select TV",
-        "description": "Multiple TVs running the HomeLink service were found via mDNS. Select the TV you want to add.\n\nThe following TVs are already bound and cannot be added again:\n{bound_devices}",
+        "description": "Multiple TVs that support HisenseHome were discovered automatically. Select the device you want to add.{bound_section}",
         "data": {
           "device": "TV"
         }
       },
       "manual_ip": {
         "title": "Enter TV IP address",
-        "description": "TVs were discovered, but connecting to HomeLink failed. Open HomeLink on your TV and try again.\n\nIf HomeLink is already running on the TV but no TV is discovered, you can enter the TV IP address manually to continue pairing.",
+        "description": "{context_section}If the TV is not discovered automatically, you can enter its IP address here to bind it.",
         "data": {
           "host": "TV IP address"
         }
       },
       "pin": {
         "title": "Enter PIN",
-        "description": "Open the HomeLink app on your TV and enter the PIN shown there.",
+        "description": "Open the \"Hi投屏\" app on your TV, select the HomeAssistant card, and enter the PIN shown there.",
         "data": {
           "pin": "TV PIN"
         }
       },
       "dashboard": {
         "title": "Select dashboard",
-        "description": "Choose where to put the remote card. The default \"Create a new dashboard\" creates a dashboard named \"<TV name> Remote (<last 4 digits of MAC>)\" (using the wired MAC, or the wireless MAC when wired is unavailable; the URL looks like /tv-remote-a1b2/remote, falling back to /tv-remote/remote when no MAC is available) and does not modify your existing dashboards. You can also pick an existing storage dashboard (the card is added to its first existing view, and a view is created when there is none), or choose \"Skip, do not add to a dashboard\".",
+        "description": "Choose where to place the remote card:\n\n- **{own_action}**: {own_hint}.\n- **Another dashboard**: the card is written to that dashboard's first view, and a view is created when there is none.\n- **Skip**: only bind the TV, without adding a card.",
         "data": {
-          "dashboard_choice": "Target dashboard"
+          "dashboard_choice": "\u200b"
         }
       }
     },
     "error": {
-      "invalid_pin": "PIN verification failed. Check the PIN and try again.",
-      "already_bound": "This TV is already bound and cannot be added again. Remove the existing entry first to bind it again.",
-      "cannot_connect": "Cannot connect to the HomeLink MQTT port on this IP. Make sure the IP address is correct and HomeLink is running on the TV."
+      "invalid_pin": "The PIN is incorrect. Please try again.",
+      "already_bound": "This TV is already bound. Remove the existing entry first if you want to bind it again.",
+      "cannot_connect": "Cannot connect to the HomeAssistant service on this IP. Make sure the IP address is correct and the service is running on the TV."
     },
     "abort": {
-      "already_in_progress": "A configuration flow for this integration is already in progress. Finish or cancel it and try again.\n\nIf no in-progress flow is shown, a stale flow is left over from an earlier attempt (closing the page directly does not cancel the flow). Restart Home Assistant and try again.",
-      "already_configured": "This device is already configured",
-      "all_devices_bound": "All of the following TVs are already bound, no need to add them again:\n{bound_devices}",
-      "no_mdns_response": "mDNS discovery found no HomeLink TV within 5 seconds (_hitv-homelink-mqtt._tcp). Make sure the TV is powered on and the HomeLink service is running. If you use Docker, use host networking and allow 5353/UDP.",
-      "no_homelink_device": "TVs were discovered, but connecting to HomeLink failed. Open HomeLink on your TV and try again.",
-      "scan_failed": "The mDNS (zeroconf) service is not available, so the scan could not start. Make sure the zeroconf integration in Home Assistant works and that UDP 5353 is not occupied or blocked.",
-      "invalid_discovery": "Could not get an IPv4 address or deviceId (TXT id) from the TV's mDNS broadcast.",
-      "not_supported": "The discovered TV is not listening for the HomeLink MQTT service on the port it advertises."
+      "already_in_progress": "There is already an unfinished setup flow. Go to Settings → Devices & services and click the \"Configuring\" card to finish or cancel it; if no such card is shown, restart Home Assistant to clear the stale flow and try again.",
+      "already_configured": "This device is already configured.",
+      "no_mdns_response": "No TV that supports Home Assistant was discovered.",
+      "scan_failed": "Automatic discovery is not available, so the scan could not start. Make sure the network discovery service in Home Assistant works and that the related ports are not occupied or blocked.",
+      "invalid_discovery": "Could not obtain the IP address or device ID from the TV's broadcast.",
+      "not_supported": "Connection failed. Please try again later."
     }
   },
   "services": {
     "send_command": {
       "name": "Send command",
-      "description": "Send a key command to the selected TV over MQTT.",
+      "description": "Send a key command to the selected TV.",
       "fields": {
         "device_id": {
           "name": "TV",
-          "description": "device_id or entity_id of the target TV (copy it from the states page or the logs)."
+          "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
         },
         "command": {
           "name": "Command",
-          "description": "Key name, such as KEY_OK or KEY_POWER."
+          "description": "Key name, such as KEY_OK, KEY_POWER."
         }
       }
     },
     "launch_app": {
       "name": "Launch app",
-      "description": "Launch an app on the selected TV (app name or package name).",
+      "description": "Launch an app on the selected TV, by app name or package name.",
       "fields": {
         "device_id": {
           "name": "TV",
-          "description": "device_id or entity_id of the target TV (copy it from the states page or the logs)."
+          "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
         },
         "app_id": {
           "name": "App",
-          "description": "App name (for example iQIYI) or package name (com.qiyi.video)."
+          "description": "App name or package name, such as iQIYI / com.qiyi.video."
         }
       }
     },
     "refresh_apps": {
       "name": "Refresh app list",
-      "description": "Request the app list from the TV again and rewrite the app grid on the dashboard.",
+      "description": "Request the app list from the TV again and update the app grid on the dashboard.",
       "fields": {
         "device_id": {
           "name": "TV",
-          "description": "device_id or entity_id of the target TV (copy it from the states page or the logs)."
+          "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
         }
       }
     }
