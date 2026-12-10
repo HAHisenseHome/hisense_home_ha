@@ -8,6 +8,7 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_NAME
+from homeassistant.helpers import selector
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
@@ -32,9 +33,9 @@ from .const import (
 from .dashboard import (
     DASHBOARD_NEW_ID,
     DASHBOARD_NEW_VIEW_PATH,
-    DASHBOARD_NEW_VIEW_TITLE,
     async_get_dashboard_choices,
     build_dashboard_title,
+    build_dashboard_url_path,
 )
 from .discovery import (
     async_filter_homelink,
@@ -83,6 +84,8 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._new_view_title: str | None = None
         self._new_view_path: str | None = None
         self._discovered_devices: dict[str, dict[str, str]] = {}
+        # 手动 IP 步骤顶部展示的场景说明（已全部绑定时列出已绑定电视）
+        self._manual_ip_context: str = ""
 
     async def async_step_user(self, user_input=None):
         """主动浏览 mDNS 服务，并展示扫描后的可用电视。"""
@@ -111,28 +114,33 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         ]
 
         if not unbound_devices:
-            # HA 的 abort 描述同样按 Markdown 渲染（breaks 模式），
-            # 用列表逐台展示已绑定的电视（名称 + IP），而不是只给数量提示。
+            # 自动发现的电视均已绑定：不再直接中止，而是转入手动 IP 表单，
+            # 保留「添加其他电视」的入口（如未广播或未开机的电视）。
             bound_list = "\n".join(
                 f"- {device[CONF_NAME]} ({device[CONF_HOST]})"
                 for device in bound_devices
             )
-            return self.async_abort(
-                reason="all_devices_bound",
-                description_placeholders={"bound_devices": bound_list},
+            self._manual_ip_context = (
+                f"自动发现的电视均已绑定，无需重复添加：\n{bound_list}\n\n"
             )
+            return await self.async_step_manual_ip()
 
         self._discovered_devices = {
             device[CONF_HOST]: device for device in unbound_devices
         }
 
-        # 表单描述按 Markdown 渲染，已绑定电视以列表形式逐台展示。
-        bound_list = "\n".join(
-            f"- {device[CONF_NAME]} ({device[CONF_HOST]})"
-            for device in bound_devices
-        ) or "无"
+        # 表单描述按 Markdown 渲染，已绑定电视以列表形式逐台展示；
+        # 无已绑定电视时整段不展示（避免出现「无」这种占位行）。
+        if bound_devices:
+            bound_list = "\n".join(
+                f"- {device[CONF_NAME]} ({device[CONF_HOST]})"
+                for device in bound_devices
+            )
+            bound_section = f"\n\n以下电视已绑定，不可重复添加：\n{bound_list}"
+        else:
+            bound_section = ""
         return self._async_show_select_device_form(
-            description_placeholders={"bound_devices": bound_list}
+            description_placeholders={"bound_section": bound_section}
         )
 
     def _configured_unique_ids(self) -> set[str]:
@@ -155,7 +163,10 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required("device"): vol.In(options),
             }),
             errors=errors or {},
-            description_placeholders=description_placeholders,
+            description_placeholders={
+                "bound_section": "",
+                **(description_placeholders or {}),
+            },
         )
 
     async def async_step_select_device(self, user_input=None):
@@ -190,6 +201,12 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_HOST): str,
             }),
             errors=errors,
+            description_placeholders={
+                "context_section": self._manual_ip_context or (
+                    "已发现电视，但无法连接 HisenseHome 服务，"
+                    "请确认电视端已开启该服务。\n\n"
+                ),
+            },
         )
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo):
@@ -225,8 +242,13 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             getattr(discovery_info, "type", "unknown"),
         )
 
-        # 同一台电视可能同时以多个实例名广播，HA 会为每个匹配触发一次本方法；
-        # 尽早以唯一 ID 去重，避免发现列表里出现重复卡片。
+        # 同一台电视可能同时以多个实例名/接口广播（IPv4/IPv6、有线+无线、改名），
+        # HA 会为每条匹配服务各触发一次本方法。这里必须用默认的
+        # raise_on_progress=True 去重：若已有同 unique_id 的发现流程在等用户输入
+        # PIN，新来的这条直接中止，「已发现」列表里只保留一张卡片。
+        #
+        # 反过来，用户主动从「添加条目」发起的流程走的是 _async_select_device，
+        # 那里用 raise_on_progress=False，避免被这条停在 PIN 页的流程挡住。
         await self.async_set_unique_id(device_id)
 
         # 若设备已配置但 IP 变化（网络切换 / DHCP 重新分配），以 mDNS 发现的地址为准，
@@ -260,7 +282,9 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _async_select_device(self, device: dict[str, Any]):
         """保存发现到的设备，并进入 PIN 验证步骤。"""
-        await self.async_set_unique_id(device["id"])
+        # 与 async_step_zeroconf 同理：主动添加时不能因为「已发现」那条流程还停在
+        # PIN 页而抛 already_in_progress，否则未绑定的电视永远添加不进去。
+        await self.async_set_unique_id(device["id"], raise_on_progress=False)
         device_port = device.get("port") or MQTT_PORT
         # 若该设备已配置但 IP/端口变化，以最新发现结果为准更新，触发 HA 重载后立刻重连。
         self._abort_if_unique_id_configured(
@@ -296,6 +320,11 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not connected:
                 errors["base"] = "invalid_pin"
             else:
+                # 提交前再确认一次：期间可能已有另一条流程（发现或主动添加）
+                # 把同一台电视绑完了，此时应直接判定为已配置，避免产生重复条目。
+                self._abort_if_unique_id_configured(
+                    updates={CONF_HOST: self._host, CONF_PORT: self._port}
+                )
                 # PIN 验证通过，保存凭据。
                 # device_id 取自 mDNS TXT 的 id（deviceId），同时是条目的 unique_id；
                 # 手动输入 IP 时用 IP 作临时标识，验证后仍可正常使用。
@@ -327,10 +356,15 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         与系统自带「添加到仪表盘」保持一致，只让用户选仪表盘，
         不选视图；后续沿用「复用第一个已有视图，没有则新建」的逻辑。
 
-        下拉项分三类：新建独立仪表盘（默认，名称为「<DLNA 电视名称>遥控器 (<MAC
-        后四位>)」、地址 /tv-remote-<MAC 后四位>/remote）、跳过（不写入任何卡片）、
+        下拉项分三类：独立仪表盘（默认，名称为「电视名称 (MAC 后四位)」、
+        地址 /tv-remote-<MAC 后四位>/remote）、跳过（不写入任何卡片）、
         已有 storage 仪表盘列表。内置「概览」已由 HA 自带 strategy 仪表盘渲染，
         写不进卡片，故不列出。
+
+        同一台电视（deviceId 派生的 url_path 相同）之前建过的盘若还在，就把
+        默认项就地显示成「使用已有仪表盘」并从列表里去掉重复项：否则会同时
+        出现「新建独立仪表盘「TV15 (4637)」」和「TV15 (4637)」，看着像是
+        要再建一个同名盘（实际写入时也是复用同一个 url_path）。
         """
         errors = {}
 
@@ -346,14 +380,48 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         choices = await async_get_dashboard_choices(self.hass)
         # 下拉项直接展示即将创建的仪表盘名称，避免用户以为还是固定的「电视遥控」
         new_dashboard_title = build_dashboard_title(self._name, self._device_id)
-        options: dict[str, str] = {
-            DASHBOARD_NEW_ID: f"新建独立仪表盘「{new_dashboard_title}」",
-            "__skip__": "跳过，不添加到仪表盘",
-        }
-        for choice in choices:
-            options[choice["dashboard_id"]] = choice["label"]
 
-        # 默认选中「新建独立仪表盘」，避开往用户已有仪表盘里塞卡片导致的同名入口
+        # 这台电视之前建过的专属盘若还在，就复用而不是另建：
+        # deviceId 派生的 url_path 稳定，能据此把已有盘认出来。
+        expected_url_path = build_dashboard_url_path(self._device_id)
+        existing_own = next(
+            (c for c in choices if c.get("url_path") == expected_url_path), None
+        )
+        if existing_own is not None:
+            own_action = "使用已有仪表盘"
+            own_hint = "沿用这台电视已有的专属仪表盘"
+            new_option_label = f"使用已有仪表盘「{new_dashboard_title}」"
+            # 去掉重复项，避免同一台电视在列表里出现两次
+            choices = [
+                c
+                for c in choices
+                if c.get("dashboard_id") != existing_own["dashboard_id"]
+            ]
+        else:
+            own_action = "新建独立仪表盘"
+            own_hint = "为这台电视创建专属仪表盘"
+            new_option_label = f"新建独立仪表盘「{new_dashboard_title}」"
+
+        # 显式使用 LIST（单选圆钮）而不是 vol.In：vol.In 交给前端自动判断，
+        # 选项变多（本例从 5 个增到 6 个）时前端会退化成下拉框，样式不固定。
+        options = [
+            selector.SelectOptionDict(
+                value=DASHBOARD_NEW_ID,
+                label=new_option_label,
+            ),
+            selector.SelectOptionDict(
+                value="__skip__", label="跳过，不添加到仪表盘"
+            ),
+        ]
+        options.extend(
+            selector.SelectOptionDict(
+                value=choice["dashboard_id"], label=choice["label"]
+            )
+            for choice in choices
+        )
+
+        # 默认选中独立仪表盘项：它是这台电视的专属盘，已存在时就是复用
+        # （远程侧按固定 remote 视图写入，不会往其他盘里塞卡片）
         default_choice = DASHBOARD_NEW_ID
 
         return self.async_show_form(
@@ -361,13 +429,42 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({
                 vol.Required(
                     "dashboard_choice", default=default_choice
-                ): vol.In(options),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=options,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
             }),
             errors=errors,
+            description_placeholders={
+                "own_action": own_action,
+                "own_hint": own_hint,
+            },
         )
+
+    def _async_abort_stale_discovery_flows(self) -> None:
+        """中止同一设备残留的 mDNS 发现流程.
+
+        只处理同 handler、同 unique_id 且不是自己的流程：可能有多条（历史问题），
+        也可能是来自另一个实例名/接口的同一次发现。
+        """
+        for flow in self.hass.config_entries.flow.async_progress_by_handler(DOMAIN):
+            if flow["flow_id"] == self.flow_id:
+                continue
+            if flow["context"].get("unique_id") != self._device_id:
+                continue
+            _LOGGER.info(
+                "[mDNS发现] 绑定完成，清理同设备残留的发现流程 %s",
+                flow["flow_id"],
+            )
+            self.hass.config_entries.flow.async_abort(flow["flow_id"])
 
     def _async_create_dashboard_entry(self, add_to_dashboard: bool) -> dict:
         """根据用户选择创建最终配置条目."""
+        # 绑定完成后清掉同一设备残留的发现流程（典型场景：发现卡片停在 PIN 页时
+        # 用户改走「添加条目」），否则「已发现」里会继续显示这台已经绑好的电视。
+        self._async_abort_stale_discovery_flows()
         # 「新建独立仪表盘」：写入时会先建盘，再按固定视图路径 remote 放卡片
         is_new_dashboard = self._dashboard_id == DASHBOARD_NEW_ID
         return self.async_create_entry(
@@ -384,7 +481,10 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_DASHBOARD_ID: self._dashboard_id,
                 CONF_VIEW_PATH: DASHBOARD_NEW_VIEW_PATH if is_new_dashboard else None,
                 CONF_NEW_VIEW_TITLE: (
-                    DASHBOARD_NEW_VIEW_TITLE if is_new_dashboard else None
+                    # 视图标题跟仪表盘标题一致（<电视名称> (<后四位>)），
+                    # 否则侧边栏与页面内会显示两套名字。
+                    build_dashboard_title(self._name, self._device_id)
+                    if is_new_dashboard else None
                 ),
                 CONF_NEW_VIEW_PATH: (
                     DASHBOARD_NEW_VIEW_PATH if is_new_dashboard else None
