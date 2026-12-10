@@ -1,6 +1,10 @@
 {
   "domain": "hisense_home",
   "name": "Hisense Home",
+  "categories": [
+    "media_entertainment.tv_streaming",
+    "buttons_remotes"
+  ],
   "codeowners": [
     "@ayang851"
   ],
