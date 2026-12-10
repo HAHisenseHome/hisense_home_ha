@@ -1,23 +1,23 @@
 {
   "domain": "hisense_home",
   "name": "Hisense Home",
-  "documentation": "https://github.com/HAHisenseHome/hisense_home_ha",
-  "issue_tracker": "https://github.com/HAHisenseHome/hisense_home_ha/issues",
+  "codeowners": [
+    "@ayang851"
+  ],
+  "config_flow": true,
   "dependencies": [
     "frontend",
     "http",
     "lovelace"
   ],
-  "codeowners": [
-    "@ayang851"
-  ],
-  "config_flow": true,
-  "zeroconf": [
-    "_hitv-homelink-mqtt._tcp.local."
-  ],
+  "documentation": "https://github.com/HAHisenseHome/hisense_home_ha",
   "iot_class": "assumed_state",
-  "version": "0.8.0",
+  "issue_tracker": "https://github.com/HAHisenseHome/hisense_home_ha/issues",
   "requirements": [
     "aiomqtt>=2.0.0"
+  ],
+  "version": "0.8.0",
+  "zeroconf": [
+    "_hitv-homelink-mqtt._tcp.local."
   ]
 }
