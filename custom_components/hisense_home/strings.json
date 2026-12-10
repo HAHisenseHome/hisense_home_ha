@@ -3,86 +3,86 @@
   "config": {
     "step": {
       "select_device": {
-        "title": "选择电视",
-        "description": "已通过 mDNS 扫描到多台运行 HomeLink 服务的电视，请选择要添加的电视。\n\n以下电视已绑定、无法重复添加：\n{bound_devices}",
+        "title": "Select TV",
+        "description": "Multiple TVs running the HomeLink service were found via mDNS. Select the TV you want to add.\n\nThe following TVs are already bound and cannot be added again:\n{bound_devices}",
         "data": {
-          "device": "电视"
+          "device": "TV"
         }
       },
       "manual_ip": {
-        "title": "手动输入电视 IP",
-        "description": "已扫描电视，但连接 HomeLink 失败。请打开电视端 HomeLink 后再试。\n\n如果电视已打开 HomeLink 但仍未扫描到，也可手动输入电视 IP 地址继续绑定。",
+        "title": "Enter TV IP address",
+        "description": "TVs were discovered, but connecting to HomeLink failed. Open HomeLink on your TV and try again.\n\nIf HomeLink is already running on the TV but no TV is discovered, you can enter the TV IP address manually to continue pairing.",
         "data": {
-          "host": "电视 IP 地址"
+          "host": "TV IP address"
         }
       },
       "pin": {
-        "title": "输入 PIN 码",
-        "description": "请在电视端打开 HomeLink 应用获取 PIN 码并输入。",
+        "title": "Enter PIN",
+        "description": "Open the HomeLink app on your TV and enter the PIN shown there.",
         "data": {
-          "pin": "电视端 PIN 码"
+          "pin": "TV PIN"
         }
       },
       "dashboard": {
-        "title": "选择仪表盘",
-        "description": "请选择遥控器卡片放在哪里。默认「新建独立仪表盘」会按「<电视名称>遥控器 (<MAC 后四位>)」命名并新建一个仪表盘（取有线 MAC 后四位，没有有线时取无线；地址形如 /tv-remote-a1b2/remote，取不到 MAC 时退回 /tv-remote/remote），不会改动你现有的仪表盘；也可以选一个已有 storage 仪表盘（卡片放入其第一个已有视图，没有视图时自动新建），或选「跳过，不添加到仪表盘」。",
+        "title": "Select dashboard",
+        "description": "Choose where to put the remote card. The default \"Create a new dashboard\" creates a dashboard named \"<TV name> Remote (<last 4 digits of MAC>)\" (using the wired MAC, or the wireless MAC when wired is unavailable; the URL looks like /tv-remote-a1b2/remote, falling back to /tv-remote/remote when no MAC is available) and does not modify your existing dashboards. You can also pick an existing storage dashboard (the card is added to its first existing view, and a view is created when there is none), or choose \"Skip, do not add to a dashboard\".",
         "data": {
-          "dashboard_choice": "目标仪表盘"
+          "dashboard_choice": "Target dashboard"
         }
       }
     },
     "error": {
-      "invalid_pin": "PIN 码验证失败，请确认 PIN 码是否正确",
-      "already_bound": "该电视已绑定，无法重复添加。如需重新绑定，请先删除已有条目。",
-      "cannot_connect": "无法连接到该 IP 的 HomeLink MQTT 端口，请确认 IP 地址正确且电视端 HomeLink 已运行。"
+      "invalid_pin": "PIN verification failed. Check the PIN and try again.",
+      "already_bound": "This TV is already bound and cannot be added again. Remove the existing entry first to bind it again.",
+      "cannot_connect": "Cannot connect to the HomeLink MQTT port on this IP. Make sure the IP address is correct and HomeLink is running on the TV."
     },
     "abort": {
       "already_in_progress": "A configuration flow for this integration is already in progress. Finish or cancel it and try again.\n\nIf no in-progress flow is shown, a stale flow is left over from an earlier attempt (closing the page directly does not cancel the flow). Restart Home Assistant and try again.",
-      "already_configured": "该设备已配置",
-      "all_devices_bound": "以下电视均已绑定，无需重复添加：\n{bound_devices}",
-      "no_mdns_response": "mDNS 扫描在 5 秒内未发现任何 HomeLink 电视（_hitv-homelink-mqtt._tcp）。请确认电视已开机且 HomeLink 服务正在运行；若使用 Docker，请使用 host 网络模式并允许 5353/UDP。",
-      "no_homelink_device": "已扫描到电视，但连接 HomeLink 失败。请打开电视端 HomeLink 后再试。",
-      "scan_failed": "无法访问 mDNS（zeroconf）服务，扫描未能开始。请确认 Home Assistant 的 zeroconf 集成正常、UDP 5353 未被占用或拦截。",
-      "invalid_discovery": "未能从电视的 mDNS 广播中取得 IPv4 地址或 deviceId（TXT id）。",
-      "not_supported": "发现的电视未在其广播的端口上监听 HomeLink MQTT 服务。"
+      "already_configured": "This device is already configured",
+      "all_devices_bound": "All of the following TVs are already bound, no need to add them again:\n{bound_devices}",
+      "no_mdns_response": "mDNS discovery found no HomeLink TV within 5 seconds (_hitv-homelink-mqtt._tcp). Make sure the TV is powered on and the HomeLink service is running. If you use Docker, use host networking and allow 5353/UDP.",
+      "no_homelink_device": "TVs were discovered, but connecting to HomeLink failed. Open HomeLink on your TV and try again.",
+      "scan_failed": "The mDNS (zeroconf) service is not available, so the scan could not start. Make sure the zeroconf integration in Home Assistant works and that UDP 5353 is not occupied or blocked.",
+      "invalid_discovery": "Could not get an IPv4 address or deviceId (TXT id) from the TV's mDNS broadcast.",
+      "not_supported": "The discovered TV is not listening for the HomeLink MQTT service on the port it advertises."
     }
   },
   "services": {
     "send_command": {
-      "name": "发送按键",
-      "description": "通过 MQTT 向指定电视发送按键指令。",
+      "name": "Send command",
+      "description": "Send a key command to the selected TV over MQTT.",
       "fields": {
         "device_id": {
-          "name": "电视",
-          "description": "目标电视的 device_id 或 entity_id（从状态页或日志中复制即可）。"
+          "name": "TV",
+          "description": "device_id or entity_id of the target TV (copy it from the states page or the logs)."
         },
         "command": {
-          "name": "按键",
-          "description": "按键名称，如 KEY_OK、KEY_POWER。"
+          "name": "Command",
+          "description": "Key name, such as KEY_OK or KEY_POWER."
         }
       }
     },
     "launch_app": {
-      "name": "启动应用",
-      "description": "在指定电视上启动应用（可填应用名或包名）。",
+      "name": "Launch app",
+      "description": "Launch an app on the selected TV (app name or package name).",
       "fields": {
         "device_id": {
-          "name": "电视",
-          "description": "目标电视的 device_id 或 entity_id（从状态页或日志中复制即可）。"
+          "name": "TV",
+          "description": "device_id or entity_id of the target TV (copy it from the states page or the logs)."
         },
         "app_id": {
-          "name": "应用",
-          "description": "应用名（如爱奇艺）或包名（com.qiyi.video）。"
+          "name": "App",
+          "description": "App name (for example iQIYI) or package name (com.qiyi.video)."
         }
       }
     },
     "refresh_apps": {
-      "name": "刷新应用列表",
-      "description": "重新向电视请求应用列表，并重写仪表盘里的应用宫格。",
+      "name": "Refresh app list",
+      "description": "Request the app list from the TV again and rewrite the app grid on the dashboard.",
       "fields": {
         "device_id": {
-          "name": "电视",
-          "description": "目标电视的 device_id 或 entity_id（从状态页或日志中复制即可）。"
+          "name": "TV",
+          "description": "device_id or entity_id of the target TV (copy it from the states page or the logs)."
         }
       }
     }
