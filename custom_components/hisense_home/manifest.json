@@ -20,7 +20,7 @@
   "requirements": [
     "aiomqtt>=2.0.0"
   ],
-  "version": "0.8.0",
+  "version": "1.0.0",
   "zeroconf": [
     "_hitv-homelink-mqtt._tcp.local."
   ]
