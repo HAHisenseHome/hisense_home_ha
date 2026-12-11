@@ -14,9 +14,9 @@
     "http",
     "lovelace"
   ],
-  "documentation": "https://github.com/HAHisenseHome/hisense_home_ha",
+  "documentation": "https://github.com/HAHiHome/hi_home_ha",
   "iot_class": "assumed_state",
-  "issue_tracker": "https://github.com/HAHisenseHome/hisense_home_ha/issues",
+  "issue_tracker": "https://github.com/HAHiHome/hi_home_ha/issues",
   "requirements": [
     "aiomqtt>=2.0.0"
   ],

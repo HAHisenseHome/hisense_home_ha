@@ -81,7 +81,7 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 
 ## 反馈
 
-使用中遇到问题，欢迎在本仓库 [Issues](https://github.com/HAHisenseHome/hisense_home_ha/issues) 中反馈。
+使用中遇到问题，欢迎在本仓库 [Issues](https://github.com/HAHiHome/hi_home_ha/issues) 中反馈。
 
 ## 维护者
 

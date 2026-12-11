@@ -116,7 +116,7 @@ Release notes 模板：
 - ...
 
 ### Installation
-HACS -> Custom repositories -> `https://github.com/HAHisenseHome/hisense_home_ha` -> category **Integration**
+HACS -> Custom repositories -> `https://github.com/HAHiHome/hi_home_ha` -> category **Integration**
 
 ### Requirements
 - The TV runs the HomeLink service and is on the same LAN as Home Assistant
@@ -145,24 +145,28 @@ git show <version>:custom_components/hi_home/manifest.json | grep version
 
 前置：仓库 public、未 archived、Issues 开启、Description 已填、Topics 非空、两个 Action 绿、已发 Release。
 
-1. 用**个人 GitHub 账号** fork `hacs/default`（组织账号提交的 PR 会被直接关闭）
+> 仓库**可以**继续放在组织 `HAHiHome` 下，HACS 对仓库归属没有限制。
+> 限制只发生在 fork 这一步：必须用**个人账号**（`HiHomeHA`）fork `hacs/default` 并提 PR。
+> 原因是组织账号 fork 出来的 PR 无法勾选「Allow edits by maintainers」，维护者改不动你的 PR，会被直接关闭。
+
+1. 用**个人 GitHub 账号**（`HiHomeHA`）fork `hacs/default`
 2. 从 `master` 新建分支，例如 `add-hi-home`
-3. 编辑根目录 `integration` 文件，按**字母序**插入：
+3. 编辑根目录 `integration` 文件——它是 **JSON 数组**（每行一个带引号的 `"owner/repo"`），不是纯文本列表；按 **case-insensitive 字母序**插入：
    ```json
-   "HAHisenseHome/hisense_home_ha",
+   "HAHiHome/hi_home_ha",
    ```
-   不要加在文件末尾；改完确保仍是合法 JSON 数组
+   应插在 `"HAEdwin/homeassistant-apsystems_ecu_reader"` 之后、`"halilyildiz/vestel-smart-life-home-assistant"` 之前（约第 2367 行）。不要加在文件末尾；改完确保仍是合法 JSON 数组
 4. 按 PR 模板填写，正文参考：
 
 ```markdown
 ## Adding a new default integration
 
-- Repository: https://github.com/HAHisenseHome/hisense_home_ha
+- Repository: https://github.com/HAHiHome/hi_home_ha
 - Integration: HiHome (`hi_home`)
 - Category: Integration
-- Latest release: https://github.com/HAHisenseHome/hisense_home_ha/releases/tag/1.0.0
-- HACS Action: https://github.com/HAHisenseHome/hisense_home_ha/actions/workflows/hacs.yml
-- Hassfest: https://github.com/HAHisenseHome/hisense_home_ha/actions/workflows/hassfest.yml
+- Latest release: https://github.com/HAHiHome/hi_home_ha/releases/tag/1.0.0
+- HACS Action: https://github.com/HAHiHome/hi_home_ha/actions/workflows/hacs.yml
+- Hassfest: https://github.com/HAHiHome/hi_home_ha/actions/workflows/hassfest.yml
 
 Custom integration for Hisense TVs running the HomeLink service: mDNS discovery,
 PIN pairing, MQTT over TLS remote control, app launcher, and dashboard remote card.
@@ -240,12 +244,14 @@ I am the owner/maintainer of this repository.
 
 | 方向 | topic 常量 | 实际 topic |
 |---|---|---|
-| HA→TV 按键 | `MQTT_TOPIC_COMMAND` | `/remoteapp/tv/homelink_cmd/{device_id}/actions/sendkey` |
-| HA→TV 遗嘱 | `MQTT_TOPIC_LASTWILL` | `/remoteapp/tv/homelink_cmd/{device_id}/actions/lastwill` |
-| HA→TV 请求应用列表 | `MQTT_TOPIC_GETAPPS` | `/remoteapp/tv/homelink/actions/getapps` |
-| HA→TV 启动应用 | `MQTT_TOPIC_LAUNCHAPP` | `/remoteapp/tv/homelink/actions/launchapp` |
-| TV→HA 应用列表 | `MQTT_TOPIC_APPS` | `/remoteapp/mobile/homelink/apps`（通配 `/remoteapp/mobile/+/apps`） |
-| TV→HA 回调 | `MQTT_TOPIC_CALLBACK` | `/remoteapp/mobile/{device_id}/#` |
-| TV→HA 广播 | `MQTT_TOPIC_BROADCAST` | `/remoteapp/mobile/broadcast/#` |
+| HA→TV 按键 | `MQTT_TOPIC_COMMAND` | `/hisense_home_ha/tv/homelink_cmd/actions/sendkey` |
+| HA→TV 遗嘱 | `MQTT_TOPIC_LASTWILL` | `/hisense_home_ha/tv/homelink_cmd/actions/lastwill` |
+| HA→TV 请求应用列表 | `MQTT_TOPIC_GETAPPS` | `/hisense_home_ha/tv/homelink_cmd/actions/getapps` |
+| HA→TV 启动应用 | `MQTT_TOPIC_LAUNCHAPP` | `/hisense_home_ha/tv/homelink_cmd/actions/launchapp` |
+| HA→TV 请求 deviceId | `MQTT_TOPIC_GET_DEVICE_ID` | `/hisense_home_ha/tv/homelink_cmd/actions/getdeviceinfo` |
+| TV→HA deviceId | `MQTT_TOPIC_DEVICE_ID` | `/hisense_home_ha/smart_box/homelink/data/deviceinfo` |
+| TV→HA 应用列表 | `MQTT_TOPIC_APPS` | `/hisense_home_ha/smart_box/homelink/data/apps` |
 
-> 注意：`services.yaml` 顶部的注释里写的 `hiservice_cmd` 是早期拼写，实际常量为 `homelink_cmd`；以 `const.py` 为准（该注释仅影响可读性，不影响运行）。
+> 订阅侧实际只用一条通配 `MQTT_TOPIC_UPLINK_WILDCARD = "/hisense_home_ha/smart_box/#"`：既命中上面两条下行 topic，也兼容电视端带 device_id 的分段变体，同时不会收到本端自己发布的 `tv/` 子树下行 topic。
+> 所有 topic 都**不含 device_id**：Broker 内嵌在每台电视里，一条 TCP 连接天然只对应一台电视。
+> 前缀 `/hisense_home_ha` 属电视端 wire contract，**不要跟随 HA 侧改名一起改**。
