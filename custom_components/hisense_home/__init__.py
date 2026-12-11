@@ -51,6 +51,10 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["remote", "media_player"]
 
+# 本集成只通过配置条目（config entry）添加，不支持 YAML 配置；
+# hassfest 要求实现了 async_setup 的集成声明 CONFIG_SCHEMA。
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
 # 服务参数校验：放在 Python 注册侧才会真正生效（services.yaml 仅是 UI 元数据）
 SCHEMA_SEND_COMMAND = vol.Schema(
     {

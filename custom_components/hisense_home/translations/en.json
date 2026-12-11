@@ -1,0 +1,88 @@
+{
+  "title": "Hisense Home",
+  "config": {
+    "step": {
+      "select_device": {
+        "title": "Select TV",
+        "description": "Multiple TVs that support HisenseHome were discovered automatically. Select the device you want to add.{bound_section}",
+        "data": {
+          "device": "TV"
+        }
+      },
+      "manual_ip": {
+        "title": "Enter TV IP address",
+        "description": "{context_section}If the TV is not discovered automatically, you can enter its IP address here to bind it.",
+        "data": {
+          "host": "TV IP address"
+        }
+      },
+      "pin": {
+        "title": "Enter PIN",
+        "description": "Open the \"Hi投屏\" app on your TV, select the HomeAssistant card, and enter the PIN shown there.",
+        "data": {
+          "pin": "TV PIN"
+        }
+      },
+      "dashboard": {
+        "title": "Select dashboard",
+        "description": "Choose where to place the remote card:\n\n- **{own_action}**: {own_hint}.\n- **Another dashboard**: the card is written to that dashboard's first view, and a view is created when there is none.\n- **Skip**: only bind the TV, without adding a card.",
+        "data": {
+          "dashboard_choice": "\u200b"
+        }
+      }
+    },
+    "error": {
+      "invalid_pin": "The PIN is incorrect. Please try again.",
+      "already_bound": "This TV is already bound. Remove the existing entry first if you want to bind it again.",
+      "cannot_connect": "Cannot connect to the HomeAssistant service on this IP. Make sure the IP address is correct and the service is running on the TV."
+    },
+    "abort": {
+      "already_in_progress": "There is already an unfinished setup flow. Go to Settings → Devices & services and click the \"Configuring\" card to finish or cancel it; if no such card is shown, restart Home Assistant to clear the stale flow and try again.",
+      "already_configured": "This device is already configured.",
+      "no_mdns_response": "No TV that supports Home Assistant was discovered.",
+      "scan_failed": "Automatic discovery is not available, so the scan could not start. Make sure the network discovery service in Home Assistant works and that the related ports are not occupied or blocked.",
+      "invalid_discovery": "Could not obtain the IP address or device ID from the TV's broadcast.",
+      "not_supported": "Connection failed. Please try again later."
+    }
+  },
+  "services": {
+    "send_command": {
+      "name": "Send command",
+      "description": "Send a key command to the selected TV.",
+      "fields": {
+        "device_id": {
+          "name": "TV",
+          "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
+        },
+        "command": {
+          "name": "Command",
+          "description": "Key name, such as KEY_OK, KEY_POWER."
+        }
+      }
+    },
+    "launch_app": {
+      "name": "Launch app",
+      "description": "Launch an app on the selected TV, by app name or package name.",
+      "fields": {
+        "device_id": {
+          "name": "TV",
+          "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
+        },
+        "app_id": {
+          "name": "App",
+          "description": "App name or package name, such as iQIYI / com.qiyi.video."
+        }
+      }
+    },
+    "refresh_apps": {
+      "name": "Refresh app list",
+      "description": "Request the app list from the TV again and update the app grid on the dashboard.",
+      "fields": {
+        "device_id": {
+          "name": "TV",
+          "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
+        }
+      }
+    }
+  }
+}
