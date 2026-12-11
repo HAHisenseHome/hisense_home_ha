@@ -240,7 +240,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     mqtt_username = entry.data[CONF_MQTT_USERNAME]
     mqtt_password = entry.data[CONF_MQTT_PASSWORD]
     port = entry.data.get(CONF_PORT, MQTT_PORT)  # mDNS TXT port，37771 为保底值
-    command_topic = MQTT_TOPIC_COMMAND.format(device_id=device_id)
+    # 新指令集：sendkey topic 固定，不再按 device_id 拼接
+    command_topic = MQTT_TOPIC_COMMAND
 
     # app_manager：应用列表缓存与 getapps/launchapp 调度（remote 建连后注入发布通道）
     # 先把上次成功获取的应用列表从 .storage 恢复出来，电视离线或 MQTT 未连通时

@@ -1,10 +1,11 @@
-"""MQTT 协议层：TLS 上下文、连接参数、试连校验与长连接客户端.
+"""MQTT 协议层：TLS 上下文、连接参数、绑定握手与长连接客户端.
 
 本模块是集成中唯一直接使用 aiomqtt 的地方，向上只暴露三类入口：
-  - async_test_connection()：绑定阶段用 PIN 派生的凭据试连，校验 PIN 是否正确。
+  - async_verify_pin_and_fetch_device_id()：绑定阶段一条连接同时完成
+    PIN 凭据校验与 getdeviceinfo 握手。
   - TVMQTTClient：实体运行时持有的长连接，负责订阅与断连检测。
   - build_connect_params()：连接参数契约（协议版本、keepalive、超时、遗嘱），
-    试连与长连接共用同一份，避免两处手写参数后各自漂移。
+    绑定握手与长连接共用同一份，避免两处手写参数后各自漂移。
 
 遗嘱只保留 CLOSE，不再发 OPEN：Broker 内嵌在电视里，TCP 断开 / keepalive
 超时它第一时间就知道，由 Broker 按遗嘱代发 CLOSE；“上线”无需应用层告知，
@@ -25,8 +26,11 @@ PEM 读取是同步阻塞 I/O，直接放在事件循环里会触发 HA 的 bloc
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import ssl
+import time
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -34,6 +38,9 @@ from aiomqtt import Client, ProtocolVersion, Will
 
 from .const import (
     MQTT_CONNECT_TIMEOUT,
+    MQTT_DEVICE_ID_ATTEMPTS,
+    MQTT_DEVICE_ID_TIMEOUT,
+    MQTT_GET_DEVICE_ID_PAYLOAD,
     MQTT_KEEPALIVE,
     MQTT_LASTWILL_PAYLOAD,
     MQTT_LASTWILL_QOS,
@@ -42,10 +49,9 @@ from .const import (
     MQTT_TLS_CA_FILENAME,
     MQTT_TLS_CERT_FILENAME,
     MQTT_TLS_KEY_FILENAME,
-    MQTT_TOPIC_APPS_WILDCARD,
-    MQTT_TOPIC_BROADCAST,
-    MQTT_TOPIC_CALLBACK,
+    MQTT_TOPIC_GET_DEVICE_ID,
     MQTT_TOPIC_LASTWILL,
+    MQTT_TOPIC_UPLINK_WILDCARD,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,6 +77,75 @@ def _truncate_for_log(payload: str) -> str:
     return (
         f"{payload[:_LOG_PAYLOAD_LIMIT]}...(+{len(payload) - _LOG_PAYLOAD_LIMIT} chars)"
     )
+
+
+# 非 JSON 回包里的候选标识字符集。电视端返回的是「二进制头 + 十六进制串」，
+# 按最长可打印串兜底；'|' 用于 MAC 组合标识（macWifi|macEthernet）。
+_DEVICE_ID_TOKEN_RE = re.compile(rb"[0-9A-Za-z|]{6,}")
+
+
+def is_device_id_topic(topic: str) -> bool:
+    """判断是否 deviceId 回包 topic（只比对末段）.
+
+    新指令集末段是 `deviceinfo`，老固件是 `deviceId`；这里统一"去掉下划线 +
+    转小写"后比较，顺带容忍 `device_info` / `deviceInfo` 这类变体——名字对不上
+    就等于丢一条回包，代价是 5 秒空等再重连。
+    """
+    segment = str(topic).rstrip("/").split("/")[-1].replace("_", "").lower()
+    return segment in ("deviceinfo", "deviceid")
+
+
+def parse_device_id_payload(payload: object) -> str | None:
+    """从 data/deviceinfo 回包里取出设备标识，取不到时返回 None.
+
+    电视端回包格式并不统一：实测 TV15 固件返回的是
+    b"c\\xccc688a1bccd404637"（3 字节二进制头 + 16 位十六进制标识），不是 JSON。
+    因此按三级回退解析：
+      1) JSON 对象：取 deviceId / device_id 字段；
+      2) JSON 字符串：整串就是标识；
+      3) 非 JSON：取原始字节里最长的一段 [0-9A-Za-z|]（至少 6 字符）。
+
+    早先只走第 1 级，非 JSON 回包被判成「解析失败」后继续等待，
+    要白等满 timeout 才重试，绑定页因此多转十几秒。
+    """
+    if payload is None:
+        return None
+    raw = (
+        bytes(payload)
+        if isinstance(payload, (bytes, bytearray))
+        else str(payload).encode("utf-8", errors="replace")
+    )
+
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except (TypeError, ValueError):
+        data = None
+
+    if isinstance(data, dict):
+        for key in ("deviceId", "device_id"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+    if isinstance(data, str):
+        return data.strip() or None
+    if data is not None:
+        return None
+
+    # 回包前缀不固定（实测同一台电视先后回 \x63\xcc 与 \xbe\xac），前缀本身
+    # 也可能落在可打印字符区而与标识粘连。标识固定是 16 位小写十六进制且位于
+    # 回包尾部，所以用重叠匹配取「最后一段 16 位十六进制」，避免被前缀污染。
+    hex_ids = [
+        match.group(1)
+        for match in re.finditer(rb"(?=([0-9a-fA-F]{16}))", raw)
+    ]
+    if hex_ids:
+        return hex_ids[-1].decode("ascii")
+
+    tokens = _DEVICE_ID_TOKEN_RE.findall(raw)
+    if not tokens:
+        return None
+    return max(tokens, key=len).decode("ascii", errors="replace")
 
 
 def build_ssl_context() -> ssl.SSLContext:
@@ -114,16 +189,15 @@ def build_connect_params(
     username: str,
     password: str,
     tls_context: ssl.SSLContext,
-    device_id: str | None = None,
+    with_will: bool = False,
 ) -> dict:
     """构建传给 aiomqtt Client 的连接参数字典（试连与长连接共用）.
 
     协议版本固定为 MQTT 3.1（ProtocolVersion.V31），与电视侧 Broker 保持一致。
 
-    遗嘱：传入 device_id 时在 CONNECT 报文里寄存遗嘱 CLOSE，仅在 HA 异常
+    遗嘱：with_will=True 时在 CONNECT 报文里寄存遗嘱 CLOSE，仅在 HA 异常
     断连（TCP 断开 / keepalive 超时）时由 Broker 代发；正常断开走
-    DISCONNECT，按 MQTT 规范 Broker 不发遗嘱。试连（绑定校验 PIN）不传
-    device_id，因此不带遗嘱。
+    DISCONNECT，按 MQTT 规范 Broker 不发遗嘱。试连（绑定校验 PIN）不寄存器遗嘱。
     """
     params: dict = {
         "hostname": host,
@@ -139,38 +213,59 @@ def build_connect_params(
         # TLS 上下文：已在线程池中构建好，直接传入
         "tls_context": tls_context,
     }
-    if device_id:
-        # 遗嘱 topic 与 sendkey 同前缀，按设备 id 拼出
+    if with_will:
+        # 新指令集：遗嘱 topic 固定，不再按设备拼接
         params["will"] = Will(
-            topic=MQTT_TOPIC_LASTWILL.format(device_id=device_id),
+            topic=MQTT_TOPIC_LASTWILL,
             payload=MQTT_LASTWILL_PAYLOAD,
             qos=MQTT_LASTWILL_QOS,
         )
     return params
 
 
-async def async_test_connection(
-    host: str, username: str, password: str, port: int = MQTT_PORT
-) -> bool:
-    """用 PIN 派生的凭据试连一次电视 Broker，连接成功即关闭.
+async def async_verify_pin_and_fetch_device_id(
+    host: str,
+    username: str,
+    password: str,
+    port: int = MQTT_PORT,
+    attempts: int = MQTT_DEVICE_ID_ATTEMPTS,
+    timeout: float = MQTT_DEVICE_ID_TIMEOUT,
+) -> tuple[bool, str | None]:
+    """一条连接同时完成「PIN 凭据校验」与「取电视端 deviceId」.
 
-    绑定流程专用：只验证"这套凭据能连上"，因此不订阅、不注册遗嘱。
-    port 默认取 37771，电视端广播了动态端口时由调用方传入 mDNS TXT port。
+    绑定流程的唯一握手入口：CONNECT 阶段由电视端 Broker 完成 mutual TLS +
+    用户名/密码认证，认证失败等价于 PIN 错误；认证通过后再订阅
+    `/hisense_home_ha/smart_box/#` 并发布 getdeviceinfo，等 timeout 秒回包。
+
+    返回值 (pin_ok, device_id)：
+      - (False, None)：证书缺失 / 连不上 / 认证失败 —— 对应 invalid_pin
+      - (True,  None)：认证通过但电视端没回 deviceId（该固件未实现该指令，
+        或回包 topic 不符合约定）—— 由调用方决定去向：mDNS 路径回退到
+        TXT id 继续绑定，手填 IP 路径直接中止并提示检查局域网
+      - (True,  "…")：正常拿到 deviceId
+
+    重试语义：
+      - 认证失败不重试（凭据错了重连多少次都一样），立即返回 invalid_pin。
+      - 拿到 deviceId 立刻返回，不再多跑。
+      - 只有「认证通过但 timeout 内没等到回包」才重连重试，最多 attempts 次。
+        重试不是冗余：订阅与 publish 之间没有等 SUBACK，QoS 0 下若电视端
+        回包早于订阅生效，这一条就丢了，重连重发能救回来。
+
+    单条连接完成两件事：早先的实现是「先试连校验 PIN，再新建一条连接取
+    deviceId」，两条串行 TLS 握手会让绑定页多等一倍时间。
     """
     # 预检查证书文件是否存在：把"证书没随集成部署"与"PIN 错误"区分开
     missing = missing_cert_files()
     for path in missing:
         _LOGGER.error("TLS cert file missing: %s", path)
     if missing:
-        return False
+        return False, None
 
-    _LOGGER.debug(
-        "Testing MQTT+TLS to %s:%s user=%s ca=%s cert=%s key=%s",
-        host, port, username, CA_PATH, CLIENT_CERT_PATH, CLIENT_KEY_PATH,
-    )
+    started = time.monotonic()
+    tls_context = await async_build_ssl_context()
+    pin_ok = False
 
-    try:
-        tls_context = await async_build_ssl_context()
+    for attempt in range(1, attempts + 1):
         params = build_connect_params(
             host=host,
             port=port,
@@ -178,16 +273,74 @@ async def async_test_connection(
             password=password,
             tls_context=tls_context,
         )
-        async with Client(**params):
-            pass  # 连接成功即关闭
-        _LOGGER.info("MQTT+TLS connection to %s succeeded", host)
-        return True
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.error(
-            "MQTT connection test failed for %s: [%s] %s",
-            host, type(err).__name__, err,
+        try:
+            async with Client(**params) as client:
+                # 走到这里说明 CONNECT 已被 Broker 接受，PIN 派生凭据是对的
+                if not pin_ok:
+                    pin_ok = True
+                    _LOGGER.info(
+                        "[绑定] PIN 凭据校验通过 %s:%s（%.1fs），开始 getdeviceinfo 握手",
+                        host, port, time.monotonic() - started,
+                    )
+                await client.subscribe((MQTT_TOPIC_UPLINK_WILDCARD, 0))
+                await client.publish(
+                    MQTT_TOPIC_GET_DEVICE_ID, MQTT_GET_DEVICE_ID_PAYLOAD, qos=0
+                )
+                try:
+                    async with asyncio.timeout(timeout):
+                        async for message in client.messages:
+                            topic = str(message.topic)
+                            if not is_device_id_topic(topic):
+                                continue
+                            tv_device_id = parse_device_id_payload(message.payload)
+                            if tv_device_id:
+                                _LOGGER.info(
+                                    "[绑定] 拿到电视端 deviceId=%s（总耗时 %.1fs）",
+                                    tv_device_id, time.monotonic() - started,
+                                )
+                                return True, tv_device_id
+                            _LOGGER.warning(
+                                "[绑定] deviceId 回包解析不出标识: %.200s",
+                                message.payload,
+                            )
+                except TimeoutError:
+                    _LOGGER.warning(
+                        "[绑定] 第 %s/%s 次未收到 deviceId 回包（%s 秒超时），"
+                        "重连重试",
+                        attempt, attempts, timeout,
+                    )
+                    continue
+                except Exception as err:  # noqa: BLE001 - 认证已通过，不算 PIN 错
+                    _LOGGER.warning(
+                        "[绑定] 第 %s/%s 次 deviceinfo 握手异常: [%s] %s",
+                        attempt, attempts, type(err).__name__, err,
+                    )
+                    continue
+                # 连接被电视端提前关闭（消息流结束）也算本次失败
+                _LOGGER.warning(
+                    "[绑定] 第 %s/%s 次连接被提前关闭，重连重试", attempt, attempts
+                )
+        except Exception as err:  # noqa: BLE001
+            if pin_ok:
+                # PIN 已证明正确，后续重连失败只影响取 deviceId，仍可重试
+                _LOGGER.warning(
+                    "[绑定] 第 %s/%s 次重连失败: [%s] %s",
+                    attempt, attempts, type(err).__name__, err,
+                )
+                continue
+            _LOGGER.error(
+                "[绑定] 连接 %s:%s 失败（PIN 错误或电视端服务未运行）：[%s] %s",
+                host, port, type(err).__name__, err,
+            )
+            return False, None
+
+    if pin_ok:
+        _LOGGER.warning(
+            "[绑定] %s 认证通过，但 %s 次均未回推 deviceId（固件未实现"
+            " getdeviceinfo 可忽略），继续绑定",
+            host, attempts,
         )
-        return False
+    return pin_ok, None
 
 
 class TVMQTTClient:
@@ -236,6 +389,11 @@ class TVMQTTClient:
         self._client: Client | None = None
         # 消息监听后台 Task，用于检测断连；None 表示未启动
         self._listener_task: asyncio.Task | None = None
+        # 电视端加密 deviceId：由 getdeviceinfo 请求 + data/deviceinfo 回包获得。
+        # 仅用于日志与排障展示，不参与 topic 路由（新指令集所有 topic 都不含 device_id）。
+        self._tv_device_id: str | None = None
+        # 等待 deviceId 回包的事件，None 表示当前没有进行中的请求
+        self._device_id_event: asyncio.Event | None = None
 
     async def connect(self) -> bool:
         """连接到电视 MQTT Broker.
@@ -264,7 +422,7 @@ class TVMQTTClient:
                 password=self._mqtt_password,
                 tls_context=tls_context,
                 # 长连接注册遗嘱：异常断连时由 Broker 代发 CLOSE
-                device_id=self._device_id,
+                with_will=True,
             )
             # 创建 aiomqtt Client 并手动进入异步上下文
             # __aenter__ 内部完成 TCP 连接 + TLS 握手 + MQTT CONNECT/CONNACK 交互
@@ -281,21 +439,16 @@ class TVMQTTClient:
 
         # ── 连接成功，执行后续初始化 ──
 
-        # 订阅三条入站主题：
-        #   callback  / remoteapp/mobile/{device_id}/#   —— 本机全部子主题（仅打日志）
-        #   broadcast / remoteapp/mobile/broadcast/#     —— 广播子树（仅打日志）
-        #   apps      通配符，既命中契约 topic /remoteapp/mobile/homelink/apps，
-        #             也兼容带 device_id 的变体，是唯一有业务消费者的主题
+        # 订阅入站主题：只订阅 /hisense_home_ha/smart_box/# 一棵子树
+        #   data/deviceinfo —— getdeviceinfo 的回包（本层解析后缓存，不进业务回调）
+        #   data/apps     —— 应用列表回推（唯一有业务消费者的主题）
+        # 用一层通配而不是两条精确 topic，是为了兼容电视端"带 device_id"的变体；
+        # 该子树不包含本端下发用的 tv/homelink_cmd/*，不会收到自己发出的指令。
         # 订阅失败不影响连接本身，仅记录警告
         try:
-            callback_topic = MQTT_TOPIC_CALLBACK.format(device_id=self._device_id)
-            broadcast_topic = MQTT_TOPIC_BROADCAST.format(device_id=self._device_id)
-            await self._client.subscribe((callback_topic, 0))
-            await self._client.subscribe((broadcast_topic, 0))
-            await self._client.subscribe((MQTT_TOPIC_APPS_WILDCARD, 0))
+            await self._client.subscribe((MQTT_TOPIC_UPLINK_WILDCARD, 0))
             _LOGGER.info(
-                "Subscribed to callback, broadcast and apps topics for %s",
-                self._device_id,
+                "Subscribed to %s for %s", MQTT_TOPIC_UPLINK_WILDCARD, self._device_id
             )
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Failed to subscribe topics: %s", err)
@@ -366,9 +519,10 @@ class TVMQTTClient:
     async def _dispatch_message(self, message) -> None:
         """把单条 MQTT 消息解码后交给 on_message 回调.
 
-        未注入回调时直接返回（保持旧行为：只靠迭代器阻塞检测断连）。
-        所有收到的消息都以 [MQTT←] 前缀打 INFO 日志（截断到 _LOG_PAYLOAD_LIMIT
-        字符），应用列表这类大 payload 只记录总长度，避免日志被 base64 撑爆。
+        deviceId 回包由本层直接消化（只缓存 + 打日志，不进业务回调），
+        其余消息（应用列表）交给 on_message。所有收到的消息都以 [MQTT←]
+        前缀打 INFO 日志（截断到 _LOG_PAYLOAD_LIMIT 字符），应用列表这类大
+        payload 只记录总长度，避免日志被 base64 撑爆。
         """
         topic = str(message.topic)
         payload = self._decode_payload(message.payload)
@@ -379,6 +533,12 @@ class TVMQTTClient:
             len(payload),
             _truncate_for_log(payload),
         )
+
+        # deviceId 回包：本层消费，不进业务回调
+        if self._is_device_id_topic(topic):
+            self._handle_device_id(payload)
+            return
+
         if self._on_message is None:
             return
 
@@ -388,6 +548,25 @@ class TVMQTTClient:
             _LOGGER.exception(
                 "[MQTT] 处理消息失败 topic=%s len=%s", topic, len(payload)
             )
+
+    @staticmethod
+    def _is_device_id_topic(topic: str) -> bool:
+        """判断是否 deviceId 回包 topic（委托到模块级实现，口径只此一处）."""
+        return is_device_id_topic(topic)
+
+    def _handle_device_id(self, payload: str) -> None:
+        """解析 data/deviceinfo 回包，缓存电视端加密 deviceId 并唤醒等待中的请求."""
+        tv_device_id = parse_device_id_payload(payload)
+        if tv_device_id is None:
+            _LOGGER.warning("[MQTT] deviceId 回包解析失败: %.200s", payload)
+            return
+
+        self._tv_device_id = tv_device_id
+        _LOGGER.info(
+            "[MQTT] %s 电视端 deviceId=%s", self._device_id, self._tv_device_id
+        )
+        if self._device_id_event is not None:
+            self._device_id_event.set()
 
     @staticmethod
     def _decode_payload(payload: object) -> str:
@@ -486,3 +665,47 @@ class TVMQTTClient:
           - 连接断开后 _destroy_client 将其重置为 None。
         """
         return self._client is not None
+
+    @property
+    def tv_device_id(self) -> str | None:
+        """电视端加密 deviceId（拿到过才有值；仅用于展示与排障）."""
+        return self._tv_device_id
+
+    async def async_request_device_id(
+        self,
+        attempts: int = MQTT_DEVICE_ID_ATTEMPTS,
+        timeout: float = MQTT_DEVICE_ID_TIMEOUT,
+    ) -> str | None:
+        """向电视请求加密 deviceId，成功返回该值，失败返回 None.
+
+        与 getapps 同构：每次发一条 getdeviceinfo，等 timeout 秒，超时重试。
+        拿不到只影响展示（实体属性 / 日志），不影响遥控与应用列表链路，
+        因此不做降级重试风暴，单轮失败即结束，等下次重连再试。
+        已有缓存值时直接返回，不再重复请求。
+        """
+        if self._tv_device_id:
+            return self._tv_device_id
+        if self._client is None:
+            _LOGGER.debug("[MQTT] %s 未连接，跳过 deviceId 请求", self._device_id)
+            return None
+
+        event = asyncio.Event()
+        self._device_id_event = event
+        try:
+            for attempt in range(1, attempts + 1):
+                _LOGGER.info(
+                    "[MQTT] 第 %s/%s 次请求电视端 deviceId: %s",
+                    attempt, attempts, MQTT_TOPIC_GET_DEVICE_ID,
+                )
+                await self.publish(MQTT_TOPIC_GET_DEVICE_ID, MQTT_GET_DEVICE_ID_PAYLOAD)
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=timeout)
+                    return self._tv_device_id
+                except asyncio.TimeoutError:
+                    _LOGGER.warning(
+                        "[MQTT] %s 在 %s 秒内未回推 deviceId",
+                        self._device_id, timeout,
+                    )
+            return None
+        finally:
+            self._device_id_event = None

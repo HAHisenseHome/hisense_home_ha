@@ -70,7 +70,7 @@ send_command:
 
     # ─── 字段 2:要发送的按键名称 ──────────────────────────────────────
     # 用途:payload 直接为按键名称字符串(无 JSON 包装),通过 MQTT
-    # publish 到 /remoteapp/tv/hiservice_cmd/{device_id}/actions/sendkey
+    # publish 到 /hisense_home_ha/tv/homelink_cmd/actions/sendkey
     # 合法取值见 const.py 中的 KEY_* 常量(KEY_POWER / KEY_OK / KEY_MUTE …)
     command:
       # 字段的展示名
@@ -89,7 +89,7 @@ send_command:
 
 # ─────────────────────────────────────────────────────────────────────────────
 # launch_app:启动电视上的应用
-#   MQTT: /remoteapp/tv/homelink/actions/launchapp
+#   MQTT: /hisense_home_ha/tv/homelink_cmd/actions/launchapp
 #   payload: {"type": "package", "id": "<包名>"}
 #   type=package → 电视端 getLaunchIntentForPackage(id)
 #   本期不支持深链（type=uri）与文本指令，只下发包名
@@ -120,8 +120,9 @@ launch_app:
         text:
 # ─────────────────────────────────────────────────────────────────────────────
 # refresh_apps:重新拉取电视应用列表
-#   MQTT: HA 发布 /remoteapp/tv/homelink/actions/getapps
-#         电视回推 /remoteapp/mobile/homelink/apps
+#   MQTT: HA 发布 /hisense_home_ha/tv/homelink_cmd/actions/getapps
+#         电视回推 /hisense_home_ha/smart_box/homelink/data/apps
+#           （{"type":"0"|"1","apps":[...]}：0=无更新，1=全量）
 # ─────────────────────────────────────────────────────────────────────────────
 refresh_apps:
   name: Refresh Apps

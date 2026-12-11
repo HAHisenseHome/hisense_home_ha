@@ -9,14 +9,19 @@
 
 数据流：
   TVRemote 建连成功 → AppListManager.async_request_apps()
-    → publish /remoteapp/tv/homelink/actions/getapps
-    → TVMQTTClient 收到 /remoteapp/mobile/+/apps
+    → publish /hisense_home_ha/tv/homelink_cmd/actions/getapps
+    → TVMQTTClient 收到 /hisense_home_ha/smart_box/homelink/data/apps
     → AppListManager.async_handle_message() 解析 + 落盘图标 + 通知订阅者
     → TVMediaPlayer 刷新 source_list / 重写仪表盘应用宫格
 
+回推语义（新指令集）：
+  电视端回推 {"type": "0"|"1", "apps": [{"name", "package", "icon"}]}：
+    type=0 —— 应用无更新，不携带 apps，HA 保留现有列表，只刷新心跳时间；
+    type=1 —— 应用有更新，携带全量 apps，整体覆盖并通知订阅者。
+
 刷新策略：
-  电视端新增/卸载应用不会主动推送，TVRemote 每 APP_LIST_POLL_INTERVAL 秒
-  补发一条 getapps（仅在 MQTT 已连接时）。内容未变化时只更新 last_updated，
+  建连 / 重连成功后拉一次，之后每 APP_LIST_POLL_INTERVAL 秒补发一条 getapps
+  （仅在 MQTT 已连接时）。内容未变化时只更新 last_updated，
   不通知订阅者，因此不会重复写实体状态与仪表盘。
 
 失败回退：
@@ -51,6 +56,8 @@ from .const import (
     APP_LAUNCH_TYPE_PACKAGE,
     APP_LIST_ATTEMPTS,
     APP_LIST_TIMEOUT,
+    APP_PUSH_TYPE_FULL,
+    APP_PUSH_TYPE_UNCHANGED,
     MQTT_GETAPPS_PAYLOAD,
     MQTT_TOPIC_APPS,
     MQTT_TOPIC_GETAPPS,
@@ -375,6 +382,11 @@ class AppListManager:
     async def async_handle_message(self, topic: str, payload: str) -> bool:
         """处理电视推送的消息；命中应用列表 topic 时刷新缓存.
 
+        回推格式为 {"type": "0"|"1", "apps": [...]}：
+          - type=0：电视声明应用无更新（不带 apps），只刷新心跳时间，
+            保留现有列表、不通知订阅者，等同"请求得到了应答但内容没变"；
+          - type=1（或 type 缺失）：携带全量列表，按签名判断是否真的变化。
+
         Args:
             topic: 消息 topic（由 TVMQTTClient 解出）。
             payload: 消息正文（UTF-8 文本）。
@@ -385,9 +397,25 @@ class AppListManager:
         if not self._is_apps_topic(topic):
             return False
 
-        apps = await self._parse_payload(payload)
+        app_type, apps = await self._parse_payload(payload)
         if apps is None:
             # 解析失败也算"已消费"，避免上层继续当作未知消息处理
+            if app_type == APP_PUSH_TYPE_UNCHANGED:
+                # type=0：应用无更新，只刷新心跳，保持列表不变
+                self._last_updated = dt_util.utcnow()
+                _LOGGER.debug(
+                    "[Apps] %s 电视端回推 type=0：应用无更新", self._device_id
+                )
+            elif app_type is not None:
+                _LOGGER.warning(
+                    "[Apps] %s 回推 type=%s 但未携带有效 apps 数组，保留现有列表",
+                    self._device_id, app_type,
+                )
+            else:
+                # JSON 非法：不算有效应答，不唤醒等待中的请求（让其走重试）
+                return True
+            if self._response_event is not None:
+                self._response_event.set()
             return True
 
         if not apps and self._apps:
@@ -438,22 +466,30 @@ class AppListManager:
 
     @staticmethod
     def _is_apps_topic(topic: str) -> bool:
-        """判断 topic 是否为本契约的应用列表 topic（兼容带 device_id 的变体）."""
+        """判断 topic 是否为应用列表回推（兼容电视端带 device_id 的变体）."""
         if topic == MQTT_TOPIC_APPS:
             return True
-        parts = topic.split("/")
-        # /remoteapp/mobile/<任意一段>/apps
+        parts = topic.rstrip("/").split("/")
+        # 契约 topic: /hisense_home_ha/smart_box/homelink/data/apps
+        # 变体只需满足"末段是 apps 且仍在 /hisense_home_ha/smart_box 子树下"，
+        # 不锁死 device_id 插在第几段。
         return (
-            len(parts) == 5
-            and parts[1] == "remoteapp"
-            and parts[2] == "mobile"
-            and parts[4] == "apps"
+            len(parts) >= 6
+            and parts[0] == ""
+            and parts[1] == "hisense_home_ha"
+            and parts[2] == "smart_box"
+            and parts[-1] == "apps"
         )
 
-    async def _parse_payload(self, payload: str) -> list[dict] | None:
-        """解析 {"apps": [...]}，并把图标落盘成可被 /local/ 引用的 URL.
+    async def _parse_payload(
+        self, payload: str
+    ) -> tuple[str | None, list[dict] | None]:
+        """解析 {"type": "0"|"1", "apps": [...]}，并把图标落盘成可被 /local/ 引用的 URL.
 
-        返回 None 表示 payload 非法（JSON 错误或 apps 不是列表）。
+        返回值 (app_type, apps)：
+          - (None, None)：payload 非法（JSON 错误 / 不是对象 / 既无 type 也缺 apps）；
+          - ("0", None)：电视声明应用无更新，不携带 apps 字段；
+          - (type, [...])：携带应用列表；type 缺失时按全量处理（兼容旧格式）。
         条目缺少 name 或 package 时丢弃该条并记警告，其余条目继续保留。
         """
         try:
@@ -462,12 +498,35 @@ class AppListManager:
             _LOGGER.warning(
                 "[Apps] 应用列表 JSON 解析失败 (%s): %.200s", err, payload
             )
-            return None
+            return None, None
 
-        raw_apps = data.get("apps") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            _LOGGER.warning("[Apps] 应用列表 payload 不是对象: %.200s", payload)
+            return None, None
+
+        raw_type = data.get("type")
+        app_type = None if raw_type is None else (str(raw_type).strip() or None)
+        if app_type not in (None, APP_PUSH_TYPE_UNCHANGED, APP_PUSH_TYPE_FULL):
+            # 未知 type 不阻断解析：按"携带列表即全量"处理，便于电视端后续扩枚举
+            _LOGGER.warning(
+                "[Apps] %s 未知的回推 type=%s，按全量列表处理",
+                self._device_id, app_type,
+            )
+
+        if app_type == APP_PUSH_TYPE_UNCHANGED:
+            # 契约上 type=0 不带 apps。万一电视端实现成 {"type":"0","apps":[]}，
+            # 也不能当成"列表被清空"去覆盖缓存和重写仪表盘，一律按无更新处理。
+            if data.get("apps"):
+                _LOGGER.warning(
+                    "[Apps] %s 回推 type=0 却携带 apps，按无更新忽略",
+                    self._device_id,
+                )
+            return app_type, None
+
+        raw_apps = data.get("apps")
         if not isinstance(raw_apps, list):
             _LOGGER.warning("[Apps] 应用列表缺少 apps 数组: %.200s", payload)
-            return None
+            return app_type, None
 
         apps: list[dict] = []
         for raw in raw_apps:
@@ -485,7 +544,7 @@ class AppListManager:
                     "icon_url": await self._async_save_icon(package, raw.get("icon")),
                 }
             )
-        return apps
+        return app_type, apps
 
     def _build_signature(self, apps: list[dict]) -> str:
         """按 name/package/icon_url 生成内容签名，用于判断列表是否真的变了."""

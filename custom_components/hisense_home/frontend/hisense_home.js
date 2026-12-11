@@ -13,6 +13,86 @@ const htvImg = (name) => `/local/hisense_home/remote/${name}.png?${HTV_IMG_VER}`
 // 页签选中态记忆：同一浏览器再次打开仪表盘时停留在上次的页签
 const HTV_TAB_STORAGE_KEY = "hisense_home:tab";
 
+// 电视离线（remote 实体为 unavailable）时的统一提示。
+// 按键发不出去的唯一原因是电视端 MQTT 服务不可达，绝大多数是电视已关机
+// 或与 Home Assistant 不在同一局域网。
+const HTV_OFFLINE_HINT =
+  "设备已离线，请确保 Home Assistant 与电视处于同一局域网，打开电视后再试。";
+
+// toast 停留时长：够看清整句，又不至于挡住下面的按键
+const HTV_TOAST_DURATION = 5000;
+
+// 浮层 toast 的 id / 类名。用自研浮层而不是 HA 自带的 hass-notification：
+// 后者是单行 nowrap 的底部黑条，长文案在小屏手机上会溢出屏幕两侧。
+const HTV_TOAST_ID = "hisense-home-toast";
+const HTV_TOAST_STYLE_ID = "hisense-home-toast-style";
+
+// 模块级单例：连点按键时只更新同一条提示并重新计时，不再叠加多条
+let htvToastTimer = null;
+
+function htvInjectToastStyle() {
+  if (!document.body || document.getElementById(HTV_TOAST_STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = HTV_TOAST_STYLE_ID;
+  style.textContent = `
+    .hisense-home-toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      max-width: min(88vw, 420px);
+      box-sizing: border-box;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.82);
+      color: #fff;
+      font-size: 13px;
+      line-height: 1.45;
+      text-align: center;
+      /* 超宽文案换行并居中，避免小屏被裁掉 */
+      white-space: normal;
+      word-break: break-word;
+      /* 纯提示：不拦截点击，连点按键不会点到提示本身 */
+      pointer-events: none;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+      z-index: 9999;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+    }
+    .hisense-home-toast[data-visible="true"] {
+      opacity: 1;
+    }
+  `;
+  document.body.appendChild(style);
+}
+
+/** 显示一条提示；同一时刻全局只有一条，重复调用只刷新文案与倒计时. */
+function htvShowToast(message) {
+  if (!document.body) return;
+  htvInjectToastStyle();
+
+  let el = document.getElementById(HTV_TOAST_ID);
+  if (!el) {
+    el = document.createElement("div");
+    el.id = HTV_TOAST_ID;
+    el.className = "hisense-home-toast";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.dataset.visible = "true";
+
+  clearTimeout(htvToastTimer);
+  htvToastTimer = setTimeout(() => {
+    const current = document.getElementById(HTV_TOAST_ID);
+    if (!current) return;
+    current.dataset.visible = "false";
+    // 淡出结束后移除，避免 body 上长期挂一个不可见节点
+    setTimeout(() => current.remove(), 250);
+  }, HTV_TOAST_DURATION);
+}
+
 class HisenseHomeRemoteCard extends HTMLElement {
   constructor() {
     super();
@@ -486,26 +566,44 @@ class HisenseHomeRemoteCard extends HTMLElement {
     if (!isOn) {
       // 电视关机后 HomeLink 内嵌 MQTT Broker 不存在，按键无法送达；
       // 本集成不提供远程开机能力，直接提示用户。
-      this._flashHint("电视当前离线，遥控指令无法送达");
+      this._notifyOffline();
       return;
     }
     // 在线时发 KEY_POWER，电视侧是开关机切换语义
     this._callService("remote", "turn_off", null, entityId);
   }
 
-  _flashHint(text) {
-    const root = this.shadowRoot;
-    if (!root) return;
-    const old = root.querySelector(".htv-hint");
-    if (old) old.remove();
-    const hint = document.createElement("div");
-    hint.className = "htv-hint";
-    hint.textContent = text;
-    hint.style.cssText =
-      "margin-top:8px;padding:8px 12px;border-radius:10px;" +
-      "background:rgba(0,0,0,0.68);color:#fff;font-size:13px;text-align:center;";
-    root.appendChild(hint);
-    setTimeout(() => hint.remove(), 3000);
+  /** 实体状态是否为不可用（unavailable / unknown）；实体不存在返回 false. */
+  _entityUnavailable(entityId) {
+    const stateObj = this._hass && this._hass.states
+      ? this._hass.states[entityId]
+      : null;
+    if (!stateObj) return false;
+    return stateObj.state === "unavailable" || stateObj.state === "unknown";
+  }
+
+  /** 卡片主实体（remote）是否离线：不存在或不可用都算. */
+  _remoteOffline() {
+    const entityId = this._config.entity;
+    if (!entityId || !this._hass || !this._hass.states) return true;
+    return !this._hass.states[entityId] || this._entityUnavailable(entityId);
+  }
+
+  /** 弹「设备已离线」提示. */
+  _notifyOffline() {
+    this._notify(HTV_OFFLINE_HINT);
+  }
+
+  /**
+   * 弹出提示。
+   *
+   * 走自研浮层（见 htvShowToast）：水平居中、超长自动换行、全局单例。
+   * 不用 HA 的 hass-notification——它是单行 nowrap 的黑条，长文案在小屏会溢出，
+   * 且每次调用都新增一条，连点会叠成一片。
+   */
+  _notify(message) {
+    console.log("[hisense_home] toast:", message);
+    htvShowToast(message);
   }
 
   _makeVolumePill(entityId) {
@@ -715,7 +813,24 @@ class HisenseHomeRemoteCard extends HTMLElement {
 
   _callService(domain, service, payload, entityId) {
     console.log("[hisense_home] _callService domain=", domain, "service=", service, "payload=", payload, "entityId=", entityId, "hass ready=", !!this._hass);
-    if (!this._hass) return;
+    if (!this._hass) {
+      this._notifyOffline();
+      return;
+    }
+    // 离线拦截要放在前端：HA 核心对 unavailable 实体会直接拒绝标准实体服务，
+    // 集成侧方法根本不会执行，只在日志里留一条 WARNING，用户看到的就是「点了没反应」。
+    // 判据以卡片主实体（remote）为准——media_player 没有 available 属性，
+    // 电视离线时它仍是 on/off，不能用来判断在线状态。
+    const offlineEntity = this._remoteOffline()
+      ? this._config.entity
+      : this._entityUnavailable(entityId)
+      ? entityId
+      : null;
+    if (offlineEntity) {
+      console.log("[hisense_home] 实体离线，跳过服务调用", offlineEntity);
+      this._notifyOffline();
+      return;
+    }
     const serviceData =
       payload && typeof payload === "object"
         ? payload

@@ -49,6 +49,7 @@ from .dashboard import (
     async_create_remote_dashboard_card,
     async_get_state_store,
     async_inspect_dashboard_card,
+    async_migrate_orphan_lovelace_storage,
     build_dashboard_url_path,
 )
 from .discovery import async_find_homelink_host
@@ -184,6 +185,8 @@ class TVRemote(RemoteEntity):
             self._set_available(True)
             # 建连后主动拉一次应用列表（拿不到只影响展示，不影响遥控）
             self.hass.loop.create_task(self._async_request_apps())
+            # 顺带握手一次电视端加密 deviceId（仅记录与排障，不参与路由）
+            self.hass.loop.create_task(self._async_request_tv_device_id())
         else:
             _LOGGER.warning(
                 "Failed to connect to TV MQTT broker at %s:%s for %s, will retry in %ss",
@@ -202,6 +205,23 @@ class TVRemote(RemoteEntity):
         if self._app_manager is None:
             return
         await self._app_manager.async_request_apps()
+
+    async def _async_request_tv_device_id(self) -> None:
+        """向电视请求加密 deviceId 并缓存.
+
+        新指令集的 topic 都不含 device_id，这个值只用于日志、实体属性与排障，
+        因此拿不到只记日志，不影响遥控与应用列表链路。
+        """
+        tv_device_id = await self._mqtt_client.async_request_device_id()
+        if not tv_device_id:
+            return
+
+        entry_data = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
+        if isinstance(entry_data, dict):
+            entry_data["tv_device_id"] = tv_device_id
+        # 让新属性立刻出现在实体状态里（实体尚未完成注册时跳过）
+        if self.entity_id:
+            self.async_write_ha_state()
 
     # ────────────────────────── 应用列表轮询 ──────────────────────────
 
@@ -374,6 +394,21 @@ class TVRemote(RemoteEntity):
             view_path = self._entry.data.get(CONF_VIEW_PATH)
             new_view_title = self._entry.data.get(CONF_NEW_VIEW_TITLE)
             new_view_path = self._entry.data.get(CONF_NEW_VIEW_PATH)
+
+            # 修复 0.9.8 及更早版本的落盘文件名缺陷：那些版本把新建的仪表盘
+            # 配置写进 .storage/lovelace.<url_path>，而 HA 读的是
+            # .storage/lovelace.<id>，于是重启后该仪表盘变空。落地记录里可能
+            # 早已写了 created（所以不会再重写卡片），迁移必须放在读记录之前，
+            # 与「要不要写卡片」无关。
+            migrate_target = dashboard_id
+            if dashboard_id == DASHBOARD_NEW_ID:
+                migrate_target = build_dashboard_url_path(
+                    self._entry.data.get(CONF_DEVICE_ID)
+                )
+            if migrate_target and migrate_target != DASHBOARD_NEW_ID:
+                await async_migrate_orphan_lovelace_storage(
+                    self.hass, str(migrate_target)
+                )
 
             # 重启后是否要动仪表盘，只看 .storage 里的落地记录（不分条目形态）：
             # 有记录就跳过；无记录则先探测目标盘，避免把用户删掉的卡片写回去。
@@ -597,6 +632,7 @@ class TVRemote(RemoteEntity):
                     self._set_available(True)
                     # 重连成功后同样补拉一次应用列表
                     self.hass.loop.create_task(self._async_request_apps())
+                    self.hass.loop.create_task(self._async_request_tv_device_id())
                     return  # 重连成功，退出循环；消息监听器接管后续断连检测
 
                 attempt += 1
@@ -653,6 +689,19 @@ class TVRemote(RemoteEntity):
           - False：未连接，指令无法送达。
         """
         return self._attr_available
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """额外属性：电视端加密 deviceId.
+
+        新指令集的 topic 都不含 device_id，该值只由 getdeviceinfo 握手获得，
+        用于排障与确认连接的是哪台电视，因此拿不到时直接省略该属性。
+        """
+        attrs: dict = {}
+        tv_device_id = self._mqtt_client.tv_device_id
+        if tv_device_id:
+            attrs["tv_device_id"] = tv_device_id
+        return attrs
 
     @property
     def device_info(self) -> dict:

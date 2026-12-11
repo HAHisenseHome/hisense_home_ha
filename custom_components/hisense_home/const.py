@@ -62,28 +62,50 @@ MQTT_TLS_CA_FILENAME = "certificate.pem"
 MQTT_TLS_CERT_FILENAME = "client.pem"
 MQTT_TLS_KEY_FILENAME = "client.pem"  # 证书和私钥合并存储
 
-# MQTT Topic 模板（clientId 即 device_id）
-MQTT_TOPIC_COMMAND = "/remoteapp/tv/homelink_cmd/{device_id}/actions/sendkey"
-MQTT_TOPIC_LASTWILL = "/remoteapp/tv/homelink_cmd/{device_id}/actions/lastwill"
-MQTT_TOPIC_CALLBACK = "/remoteapp/mobile/{device_id}/#"
-MQTT_TOPIC_BROADCAST = "/remoteapp/mobile/broadcast/#"
+# ── MQTT Topic 契约（2026-12 新指令集，前缀统一为 /hisense_home_ha）──
+# 所有 topic 都不含 device_id：MQTT Broker 内嵌在每台电视内部，一条 TCP 连接
+# 天然只对应一台电视，多台电视靠各自的 config entry / 连接隔离，不存在歧义。
+#
+# HA → 电视（发布，QoS 0）
+#   下发按键（payload 为按键名，如 KEY_OK）
+MQTT_TOPIC_COMMAND = "/hisense_home_ha/tv/homelink_cmd/actions/sendkey"
+#   遗嘱（仅 HA 异常断连时由电视端 Broker 代发 CLOSE）
+MQTT_TOPIC_LASTWILL = "/hisense_home_ha/tv/homelink_cmd/actions/lastwill"
+#   请求应用列表
+MQTT_TOPIC_GETAPPS = "/hisense_home_ha/tv/homelink_cmd/actions/getapps"
+#   启动应用（{"type": "package", "id": "<包名>"}）
+MQTT_TOPIC_LAUNCHAPP = "/hisense_home_ha/tv/homelink_cmd/actions/launchapp"
+#   请求电视端 deviceId（仅记录与排障，不参与 topic 路由）
+#   2026-12-10 收成单条：电视端已切到 getdeviceinfo，不再补发老 getdeviceId；
+#   回包侧仍同时认 data/deviceinfo 与 data/deviceId，见 mqtt.is_device_id_topic
+MQTT_TOPIC_GET_DEVICE_ID = "/hisense_home_ha/tv/homelink_cmd/actions/getdeviceinfo"
+#
+# 电视 → HA（订阅，QoS 0）
+#   电视端 deviceId（非 JSON：2 字节不固定前缀 + 16 位十六进制标识）
+MQTT_TOPIC_DEVICE_ID = "/hisense_home_ha/smart_box/homelink/data/deviceinfo"
+#   应用列表（{"type": "0"|"1", "apps": [{"name", "package", "icon"}]}）
+MQTT_TOPIC_APPS = "/hisense_home_ha/smart_box/homelink/data/apps"
+# 实际订阅用一层通配：既命中上面两条契约 topic，也兼容电视端带 device_id 的变体
+# （device_id 段位置未定，订阅整棵 smart_box 子树最稳），且不会收到本端自己的下发 topic
+MQTT_TOPIC_UPLINK_WILDCARD = "/hisense_home_ha/smart_box/#"
 
-# ── 应用列表 / 启动应用 Topic 契约 ──
-# 注意：这三条 topic 不带 device_id —— MQTT Broker 内嵌在每台电视内部，
-# 每条连接天然只对应一台电视，因此"homelink"作为固定段使用。
-#   HA → 电视：请求应用列表
-MQTT_TOPIC_GETAPPS = "/remoteapp/tv/homelink/actions/getapps"
-#   HA → 电视：启动应用（包名）
-MQTT_TOPIC_LAUNCHAPP = "/remoteapp/tv/homelink/actions/launchapp"
-#   电视 → HA：应用列表（{"apps": [{"name", "package", "icon"}]}）
-MQTT_TOPIC_APPS = "/remoteapp/mobile/homelink/apps"
-# 实际订阅用通配符：既匹配上面契约 topic，也兼容电视端带 device_id 的变体
-MQTT_TOPIC_APPS_WILDCARD = "/remoteapp/mobile/+/apps"
+# deviceId 请求 payload（空对象）与等待回包的时长 / 次数
+MQTT_GET_DEVICE_ID_PAYLOAD = "{}"
+MQTT_DEVICE_ID_TIMEOUT = 5
+MQTT_DEVICE_ID_ATTEMPTS = 3
+
+# apps 回推的 type 语义：
+#   0 = 应用无更新（不携带 apps 字段，HA 保留现有列表）
+#   1 = 应用有更新（携带全量 apps）
+APP_PUSH_TYPE_UNCHANGED = "0"
+APP_PUSH_TYPE_FULL = "1"
 
 # getapps 请求 payload（空对象，电视端不解析内容）
 MQTT_GETAPPS_PAYLOAD = "{}"
 # 等待电视回推应用列表：单次超时（秒）与重试次数
-APP_LIST_TIMEOUT = 5
+# 10 秒是电视端给的契约口径：回推带全量应用的 base64 图标，冷启动（HomeLink
+# 刚被唤醒、应用列表要现查）时单条报文可达数百 KB，5 秒容易在慢电视上误判超时。
+APP_LIST_TIMEOUT = 10
 APP_LIST_ATTEMPTS = 3
 
 # 应用列表轮询间隔（秒）
@@ -186,7 +208,8 @@ KEY_OK = "KEY_OK"
 
 # 信号源按键
 KEY_SOURCE = "KEY_SOURCE"       # 循环切换信号源
-KEY_AV = "KEY_AV"               # AV 输入
+KEY_SETTINGS = "KEY_SETTINGS"   # 设置菜单
+KEY_AV = "KEY_AV"               # AV 输入（新指令集未列出，保留供历史 YAML 使用）
 
 # 按键名 → 实际发送 payload 的映射表
 # 表中键与值目前一一对应，映射表只承担两件事：归一历史别名、给未知键留兜底分支。
@@ -206,6 +229,7 @@ KEY_MAP = {
     "KEY_RIGHT": KEY_RIGHT,
     "KEY_OK": KEY_OK,
     "KEY_SOURCE": KEY_SOURCE,
+    "KEY_SETTINGS": KEY_SETTINGS,
     "KEY_AV": KEY_AV,
     # 历史别名：旧 YAML 里可能仍写 KEY_RETURNS，归一为 KEY_BACK，
     # 否则会原样透传到电视端导致返回键失效。新配置请直接写 KEY_BACK。

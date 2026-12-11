@@ -34,7 +34,8 @@
     "error": {
       "invalid_pin": "PIN 码不正确，请重新输入。",
       "already_bound": "该电视已绑定，如需重新绑定请先删除已有条目。",
-      "cannot_connect": "无法连接该 IP 上的 HisenseHome 服务，请确认 IP 地址正确且电视端服务已运行。"
+      "cannot_connect": "无法连接该 IP 上的 HisenseHome 服务，请确认 IP 地址正确且电视端服务已运行。",
+      "device_id_unavailable": "已连接到该 IP，但电视未返回设备标识。请确认电视与 Home Assistant 处于同一局域网后重试。"
     },
     "abort": {
       "already_in_progress": "已有未完成的 Hisense Home 添加流程。请回到「设置 → 设备与服务」，点击「正在配置」卡片继续填写或取消；若找不到该卡片，重启 Home Assistant 清除残留流程后重试。",
@@ -42,7 +43,9 @@
       "no_mdns_response": "5 秒内未发现可用的 HisenseHome 电视。请确认电视已开机且 HisenseHome 服务已开启。",
       "scan_failed": "自动发现功能不可用，无法开始扫描。请确认 Home Assistant 的网络发现服务正常，相关端口未被占用或拦截。",
       "invalid_discovery": "未能从电视的广播信息中获取 IP 地址或设备标识。",
-      "not_supported": "该电视未在广播的端口上提供 HisenseHome 服务。"
+      "not_supported": "该电视未在广播的端口上提供 HisenseHome 服务。",
+      "device_updated": "设备绑定成功：{name} 此前已绑定，已将地址更新为 {host}，正在重新连接。",
+      "device_already_bound": "设备绑定成功：{name} 此前已绑定在 {host}，无需重复添加。"
     }
   },
   "services": {

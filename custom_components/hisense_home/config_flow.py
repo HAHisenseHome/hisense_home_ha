@@ -1,7 +1,6 @@
 """Config flow for TV Control integration."""
 import hashlib
 import logging
-import uuid
 from typing import Any
 
 import voluptuous as vol
@@ -43,7 +42,7 @@ from .discovery import (
     async_scan_mdns,
     device_from_zeroconf,
 )
-from .mqtt import async_test_connection
+from .mqtt import async_verify_pin_and_fetch_device_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +73,9 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._host: str | None = None
         self._name: str | None = None
         self._device_id: str | None = None
+        # 本次流程是否走「手动输入 IP」入口：该入口下 IP 只是临时标识，
+        # 拿不到电视端 deviceId 时必须中止（见 async_step_pin）
+        self._manual_ip: bool = False
         # 电视端 MQTT 端口：优先用 mDNS TXT port（支持动态端口），37771 保底
         self._port: int = MQTT_PORT
         self._pin: str | None = None
@@ -147,6 +149,50 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """收集当前已绑定电视的唯一标识集合."""
         return {entry.unique_id for entry in self._async_current_entries()}
 
+    def _async_find_entry(self, device_id: str | None):
+        """按 deviceId 找到已绑定的配置条目，没有则返回 None."""
+        if not device_id:
+            return None
+        return next(
+            (
+                entry
+                for entry in self._async_current_entries()
+                if entry.unique_id == device_id
+            ),
+            None,
+        )
+
+    def _async_update_existing_entry(self, entry) -> dict:
+        """电视已绑定：把本次验证通过的 IP/端口写回旧条目并结束流程.
+
+        电视重新拿到的 IP 变了（DHCP 换址、切网），用户按旧习惯重新走一遍
+        绑定流程时，不应产生第二条重复条目 —— 直接就地更新地址。HA 检测到
+        条目数据变化后会重载该集成，遥控实体立即用新地址重连，无需等重连轮询。
+        """
+        old_host = entry.data.get(CONF_HOST)
+        old_port = entry.data.get(CONF_PORT)
+        changed = old_host != self._host or old_port != self._port
+
+        if changed:
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data={**entry.data, CONF_HOST: self._host, CONF_PORT: self._port},
+            )
+            _LOGGER.warning(
+                "[绑定] 电视 %s 已绑定，更新地址 %s:%s -> %s:%s 并触发重载",
+                entry.title, old_host, old_port, self._host, self._port,
+            )
+        else:
+            _LOGGER.info("[绑定] 电视 %s 已绑定且地址未变化: %s", entry.title, old_host)
+
+        return self.async_abort(
+            reason="device_updated" if changed else "device_already_bound",
+            description_placeholders={
+                "name": entry.title or self._name or "",
+                "host": self._host or "",
+            },
+        )
+
     def _async_show_select_device_form(
         self,
         errors: dict | None = None,
@@ -179,34 +225,48 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self._async_show_select_device_form({"base": "already_bound"})
         return await self._async_select_device(device)
 
-    async def async_step_manual_ip(self, user_input=None):
-        """mDNS 未发现可用电视时，允许用户手动输入 IP 地址绑定。"""
-        errors = {}
+    async def async_step_manual_ip(self, user_input=None, errors=None, default_host=None):
+        """mDNS 未发现可用电视时，允许用户手动输入 IP 地址绑定.
+
+        errors / default_host 供 PIN 步骤回退使用：手填 IP 绑定时若电视端不
+        回 deviceId，会带着错误码和上次输入的 IP 回到本步骤，让用户改地址重试。
+        """
+        errors = dict(errors or {})
 
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             if not await async_probe_port(host, MQTT_PORT):
                 errors["base"] = "cannot_connect"
             else:
+                self._manual_ip = True
                 self._host = host
                 self._name = f"电视 {host}"
-                # 手动输入时以 IP 作为临时唯一标识；PIN 验证后若未获取到 MAC 再用 uuid 兜底。
+                # 手动输入时 IP 只是临时标识：PIN 验证后会再用 getdeviceinfo
+                # 握手换成电视端持久 deviceId（拿不到则中止本流程，见 async_step_pin）。
                 self._device_id = host
                 self._port = MQTT_PORT
                 return await self.async_step_pin()
 
+        if "device_id_unavailable" in errors.values():
+            # 从 PIN 步骤回退：能连上、PIN 也对，但对方不是（或不是同网段的）电视，
+            # 这里不能再沿用「无法连接」的说明，否则提示与错误原因自相矛盾。
+            context_section = (
+                f"已连接到 {self._host}，但该地址未返回电视设备标识，"
+                "通常表示它不在同一局域网，或 IP 填成了别的主机。\n\n"
+            )
+        else:
+            context_section = self._manual_ip_context or (
+                "已发现电视，但无法连接 HisenseHome 服务，"
+                "请确认电视端已开启该服务。\n\n"
+            )
+
         return self.async_show_form(
             step_id="manual_ip",
             data_schema=vol.Schema({
-                vol.Required(CONF_HOST): str,
+                vol.Required(CONF_HOST, default=default_host or ""): str,
             }),
             errors=errors,
-            description_placeholders={
-                "context_section": self._manual_ip_context or (
-                    "已发现电视，但无法连接 HisenseHome 服务，"
-                    "请确认电视端已开启该服务。\n\n"
-                ),
-            },
+            description_placeholders={"context_section": context_section},
         )
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo):
@@ -312,23 +372,59 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # 根据 PIN 码生成 MQTT 认证信息
             mqtt_username, mqtt_password = generate_mqtt_credentials(pin)
 
-            # 尝试用生成的凭据连接 MQTT Broker 验证 PIN 码是否正确
-            # 试连与实体长连接共用 mqtt.py 的连接参数契约
-            connected = await async_test_connection(
+            # 一条连接同时完成两件事：用 PIN 派生的凭据通过 Broker 认证（等价于
+            # 校验 PIN 是否正确），再订阅上行子树发 getdeviceinfo 取电视端真实标识。
+            # 不拆成「先试连、再握手」两步：两次串行 TLS 握手会让这个页面多等一倍。
+            # 重试口径：认证失败立即报错不重试；拿到 deviceId 立即返回；
+            # 只有「认证通过但没等到回包」才重连重试，最多 3 次。
+            pin_ok, tv_device_id = await async_verify_pin_and_fetch_device_id(
                 self._host, mqtt_username, mqtt_password, self._port,
             )
-            if not connected:
+            if not pin_ok:
                 errors["base"] = "invalid_pin"
             else:
+                if tv_device_id:
+                    if self._device_id and self._device_id != tv_device_id:
+                        _LOGGER.warning(
+                            "[绑定] 电视标识不一致: 发现阶段=%s, deviceinfo=%s,"
+                            " 以电视端回包为准",
+                            self._device_id, tv_device_id,
+                        )
+                    self._device_id = tv_device_id
+                else:
+                    # 手填 IP 时 IP 只是临时标识，拿它当 unique_id 会在电视换 IP
+                    # 后变成一台新条目；而「TCP 能连上、PIN 也对、却不应答
+                    # deviceinfo」通常意味着连到了别的主机或跨了网段，
+                    # 因此这里不建条目，回到 IP 表单提示检查局域网。
+                    if self._manual_ip:
+                        _LOGGER.warning(
+                            "[绑定] %s 认证通过但未回 getdeviceinfo，"
+                            "手填 IP 路径中止，提示检查局域网",
+                            self._host,
+                        )
+                        return await self.async_step_manual_ip(
+                            errors={"base": "device_id_unavailable"},
+                            default_host=self._host,
+                        )
+                    # mDNS 发现路径：TXT id 本身就是电视端广播的稳定标识，
+                    # 回包缺失时沿用它继续绑定。
+                    _LOGGER.warning(
+                        "[绑定] %s 未响应 getdeviceinfo，沿用发现阶段标识 %s",
+                        self._host, self._device_id,
+                    )
+
                 # 提交前再确认一次：期间可能已有另一条流程（发现或主动添加）
-                # 把同一台电视绑完了，此时应直接判定为已配置，避免产生重复条目。
-                self._abort_if_unique_id_configured(
-                    updates={CONF_HOST: self._host, CONF_PORT: self._port}
+                # 把同一台电视绑完了；此时不再走仪表盘选择，而是把新 IP 写回旧条目。
+                await self.async_set_unique_id(
+                    self._device_id, raise_on_progress=False
                 )
+                existing = self._async_find_entry(self._device_id)
+                if existing is not None:
+                    return self._async_update_existing_entry(existing)
+
                 # PIN 验证通过，保存凭据。
-                # device_id 取自 mDNS TXT 的 id（deviceId），同时是条目的 unique_id；
-                # 手动输入 IP 时用 IP 作临时标识，验证后仍可正常使用。
-                self._device_id = getattr(self, "_device_id", None) or uuid.uuid4().hex
+                # device_id 此时必定是电视端回包标识：mDNS 路径回包缺失可沿用
+                # TXT id，手填 IP 路径回包缺失已在上面中止，不会走到这里。
                 self._pin = pin
                 self._mqtt_username = mqtt_username
                 self._mqtt_password = mqtt_password

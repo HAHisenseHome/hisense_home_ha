@@ -9,7 +9,9 @@
 文件底部的 section 判定与构建函数只服务遥控器卡片。
 """
 import inspect
+import json
 import logging
+from pathlib import Path
 
 from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
 from homeassistant.config_entries import ConfigEntry
@@ -300,11 +302,18 @@ async def async_create_new_dashboard(
     # 新的 dashboard 对象应已被注册到 hass.data[LOVELACE_DATA].dashboards。
     new_dashboard = lovelace_data.dashboards.get(url_path)
     if new_dashboard is None:
-        # 兜底：手动构造 LovelaceStorage 并注册 panel，避免 listener 时序异常
+        # 兜底：手动构造 LovelaceStorage 并注册 panel，避免 listener 时序异常。
+        #
+        # 这里的 id 必须用 lovelace_dashboards 里 HA 实际分配的 id，不能写
+        # url_path：LovelaceStorage 用 config["id"] 决定落盘文件名
+        # （.storage/lovelace.<id>），而 id 是 url_path 的下划线化
+        # （tv-remote-4637 → tv_remote_4637）。写成 url_path 会把配置落到
+        # .storage/lovelace.<url_path> 这个 HA 永远不会读的孤儿文件里，
+        # 表现为「本次运行写入成功，重启 HA 后仪表盘变空」。
         new_dashboard = LovelaceStorage(
             hass,
             {
-                "id": url_path,
+                "id": _lookup_created_dashboard_id(url_path, dashboards_collection),
                 CONF_URL_PATH: url_path,
                 CONF_TITLE: title,
                 CONF_ICON: "mdi:remote-tv",
@@ -338,6 +347,85 @@ async def async_create_new_dashboard(
 
     _LOGGER.info("[Dashboard] 已新建仪表盘 %s (%s)", url_path, title)
     return new_dashboard
+
+
+def _lookup_created_dashboard_id(
+    url_path: str,
+    dashboards_collection: object,
+) -> str:
+    """取 HA 为新建仪表盘分配的真实 id.
+
+    id 决定 LovelaceStorage 的落盘文件名（.storage/lovelace.<id>），必须与
+    lovelace_dashboards 里登记的条目一致，否则写出来的文件 HA 读不到。
+    优先读注册项；读不到时按 HA 的既有规则（url_path 的连字符换下划线）兜底。
+    """
+    try:
+        items = dashboards_collection.async_items()
+    except Exception:  # noqa: BLE001
+        items = []
+    for item in items or []:
+        if item.get("url_path") == url_path and item.get("id"):
+            return str(item["id"])
+    return url_path.replace("-", "_")
+
+
+async def async_migrate_orphan_lovelace_storage(
+    hass: HomeAssistant,
+    url_path: str,
+) -> bool:
+    """把写错文件名的仪表盘配置搬到 HA 真正会读的位置.
+
+    0.9.8 及更早版本在新建仪表盘的兜底分支里把 LovelaceStorage 的 id 写成
+    url_path，配置因此落盘为 .storage/lovelace.<url_path>
+    （如 lovelace.tv-remote-4637）；HA 读的是 .storage/lovelace.<id>
+    （lovelace.tv_remote_4637），于是「绑定完当时看得到卡片、重启后仪表盘
+    变空」。这里把孤儿文件搬到正确文件名并改写 key，内容原样保留。
+
+    Returns:
+        True 表示发生了迁移（调用方应提示重启 HA 生效）。
+    """
+    lovelace_data = hass.data.get(LOVELACE_DOMAIN)
+    dashboards = getattr(lovelace_data, "dashboards", None) or {}
+    dash = dashboards.get(url_path)
+    dashboard_id = (getattr(dash, "config", None) or {}).get("id")
+    if not dashboard_id or dashboard_id == url_path:
+        return False
+
+    storage_dir = Path(hass.config.path(".storage"))
+    orphan = storage_dir / f"lovelace.{url_path}"
+    target = storage_dir / f"lovelace.{dashboard_id}"
+    if not orphan.is_file() or target.exists():
+        return False
+
+    try:
+        await hass.async_add_executor_job(
+            _move_orphan_lovelace_config, orphan, target, str(dashboard_id)
+        )
+    except (OSError, ValueError) as exc:
+        _LOGGER.warning(
+            "[Dashboard] 迁移孤儿仪表盘配置 %s 失败: %s", orphan.name, exc
+        )
+        return False
+
+    _LOGGER.info(
+        "[Dashboard] 已把孤儿仪表盘配置 %s 迁移为 %s，重启 HA 后生效",
+        orphan.name,
+        target.name,
+    )
+    return True
+
+
+def _move_orphan_lovelace_config(
+    orphan: Path, target: Path, dashboard_id: str
+) -> None:
+    """改写文件 key 后另存为新文件名（在 executor 中执行）."""
+    raw = json.loads(orphan.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        raw["key"] = f"lovelace.{dashboard_id}"
+    target.write_text(
+        json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    orphan.unlink()
 
 
 def _dashboard_display_title(dashboard_id: str, dash: object) -> str:

@@ -15,7 +15,7 @@
     "_hitv-homelink-mqtt._tcp.local."
   ],
   "iot_class": "assumed_state",
-  "version": "0.8.0",
+  "version": "0.9.9",
   "requirements": [
     "aiomqtt>=2.0.0"
   ]

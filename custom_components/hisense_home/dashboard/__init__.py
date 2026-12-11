@@ -49,6 +49,7 @@ from .remote_card import (
     async_get_dashboard_choices,
     async_get_view_choices,
     async_inspect_dashboard_card,
+    async_migrate_orphan_lovelace_storage,
     async_patch_remote_card_media_player,
 )
 from .state import DashboardStateStore, async_get_state_store
@@ -86,6 +87,7 @@ __all__ = [
     "async_get_dashboard_choices",
     "async_get_view_choices",
     "async_inspect_dashboard_card",
+    "async_migrate_orphan_lovelace_storage",
     "async_patch_remote_card_media_player",
     # 持久化
     "DashboardStateStore",
