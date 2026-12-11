@@ -1,7 +1,7 @@
 """遥控器圆盘图片的部署.
 
 拆分自原 dashboard.py：把集成自带的 images/remote 素材同步到
-<config>/www/hisense_home/remote/，供前端用 /local/ URL 引用。
+<config>/www/hi_home/remote/，供前端用 /local/ URL 引用。
 """
 import logging
 import shutil
@@ -49,7 +49,7 @@ def _sync_ensure_remote_images(src_dir: Path, dst_dir: Path) -> tuple[bool, list
 
 
 async def async_ensure_remote_images(hass: HomeAssistant) -> bool:
-    """把集成自带的遥控器圆盘图片复制到 <config>/www/hisense_home/remote/.
+    """把集成自带的遥控器圆盘图片复制到 <config>/www/hi_home/remote/.
 
     复制前比较文件内容，避免无变化时重复写入。失败只记日志，不影响后续
     卡片创建（可能前端显示图片 404）。

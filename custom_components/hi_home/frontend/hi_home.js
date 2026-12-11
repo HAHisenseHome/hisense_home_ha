@@ -1,17 +1,17 @@
 /**
- * HisenseHome 自定义遥控器卡片
+ * HiHome 自定义遥控器卡片
  *
  * 用法：
- *   type: custom:hisense_home-remote
+ *   type: custom:hi_home-remote
  *   entity: remote.hitv_xxxx
  *   # 可选：如果 media_player 实体 ID 不是简单的 remote. → media_player. 替换
  *   # media_player: media_player.hitv_xxxx
  */
 const HTV_IMG_VER = "v2";
-const htvImg = (name) => `/local/hisense_home/remote/${name}.png?${HTV_IMG_VER}`;
+const htvImg = (name) => `/local/hi_home/remote/${name}.png?${HTV_IMG_VER}`;
 
 // 页签选中态记忆：同一浏览器再次打开仪表盘时停留在上次的页签
-const HTV_TAB_STORAGE_KEY = "hisense_home:tab";
+const HTV_TAB_STORAGE_KEY = "hi_home:tab";
 
 // 电视离线（remote 实体为 unavailable）时的统一提示。
 // 按键发不出去的唯一原因是电视端 MQTT 服务不可达，绝大多数是电视已关机
@@ -24,8 +24,8 @@ const HTV_TOAST_DURATION = 5000;
 
 // 浮层 toast 的 id / 类名。用自研浮层而不是 HA 自带的 hass-notification：
 // 后者是单行 nowrap 的底部黑条，长文案在小屏手机上会溢出屏幕两侧。
-const HTV_TOAST_ID = "hisense-home-toast";
-const HTV_TOAST_STYLE_ID = "hisense-home-toast-style";
+const HTV_TOAST_ID = "hi-home-toast";
+const HTV_TOAST_STYLE_ID = "hi-home-toast-style";
 
 // 模块级单例：连点按键时只更新同一条提示并重新计时，不再叠加多条
 let htvToastTimer = null;
@@ -35,7 +35,7 @@ function htvInjectToastStyle() {
   const style = document.createElement("style");
   style.id = HTV_TOAST_STYLE_ID;
   style.textContent = `
-    .hisense-home-toast {
+    .hi-home-toast {
       position: fixed;
       left: 50%;
       bottom: calc(32px + env(safe-area-inset-bottom, 0px));
@@ -59,7 +59,7 @@ function htvInjectToastStyle() {
       opacity: 0;
       transition: opacity 0.18s ease;
     }
-    .hisense-home-toast[data-visible="true"] {
+    .hi-home-toast[data-visible="true"] {
       opacity: 1;
     }
   `;
@@ -75,7 +75,7 @@ function htvShowToast(message) {
   if (!el) {
     el = document.createElement("div");
     el.id = HTV_TOAST_ID;
-    el.className = "hisense-home-toast";
+    el.className = "hi-home-toast";
     el.setAttribute("role", "status");
     el.setAttribute("aria-live", "polite");
     document.body.appendChild(el);
@@ -93,7 +93,7 @@ function htvShowToast(message) {
   }, HTV_TOAST_DURATION);
 }
 
-class HisenseHomeRemoteCard extends HTMLElement {
+class HiHomeRemoteCard extends HTMLElement {
   constructor() {
     super();
     this._config = {};
@@ -107,11 +107,11 @@ class HisenseHomeRemoteCard extends HTMLElement {
     } catch (ignored) {
       /* 隐私模式禁用 localStorage 时忽略 */
     }
-    console.log("[hisense_home] custom element constructed");
+    console.log("[hi_home] custom element constructed");
   }
 
   setConfig(config) {
-    console.log("[hisense_home] setConfig:", JSON.stringify(config));
+    console.log("[hi_home] setConfig:", JSON.stringify(config));
     if (!config || !config.entity) {
       throw new Error("请配置 entity（remote 实体 ID）");
     }
@@ -126,7 +126,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    console.log("[hisense_home] set hass, entity=", this._config.entity, "states keys count=", Object.keys(hass.states || {}).length);
+    console.log("[hi_home] set hass, entity=", this._config.entity, "states keys count=", Object.keys(hass.states || {}).length);
     // 应用列表变化时局部刷新底部应用宫格，避免整卡重绘
     if (this._config.entity && this._wrapper) {
       try {
@@ -136,7 +136,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
           this._renderApps();
         }
       } catch (err) {
-        console.error("[hisense_home] _renderApps failed", err);
+        console.error("[hi_home] _renderApps failed", err);
       }
     }
   }
@@ -151,7 +151,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
 
   _renderError(err, where) {
     const message = err && err.message ? err.message : String(err);
-    console.error(`[hisense_home] render failed at ${where}:`, err);
+    console.error(`[hi_home] render failed at ${where}:`, err);
     try {
       const root = this.shadowRoot || this.attachShadow({ mode: "open" });
       root.innerHTML = "";
@@ -160,7 +160,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
         "padding:12px;font-size:12px;line-height:1.5;color:#b00020;" +
         "white-space:pre-wrap;word-break:break-all;";
       box.textContent =
-        `[hisense_home-remote] ${where} 渲染失败：${message}`;
+        `[hi_home-remote] ${where} 渲染失败：${message}`;
       root.appendChild(box);
     } catch (ignored) {
       /* shadow root 不可用时只能依赖 console */
@@ -386,7 +386,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
         width: 280px;
         height: 280px;
         border-radius: 48px;
-        background-image: url('/local/hisense_home/remote/control_normal.png?${HTV_IMG_VER}');
+        background-image: url('/local/hi_home/remote/control_normal.png?${HTV_IMG_VER}');
         background-size: contain;
         background-repeat: no-repeat;
         background-position: center;
@@ -562,7 +562,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
   _togglePower(entityId) {
     const stateObj = this._hass && this._hass.states[entityId];
     const isOn = !!stateObj && stateObj.state === "on";
-    console.log("[hisense_home] _togglePower entity=", entityId, "state=", stateObj ? stateObj.state : "NO_STATE", "isOn=", isOn);
+    console.log("[hi_home] _togglePower entity=", entityId, "state=", stateObj ? stateObj.state : "NO_STATE", "isOn=", isOn);
     if (!isOn) {
       // 电视关机后 HomeLink 内嵌 MQTT Broker 不存在，按键无法送达；
       // 本集成不提供远程开机能力，直接提示用户。
@@ -602,7 +602,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
    * 且每次调用都新增一条，连点会叠成一片。
    */
   _notify(message) {
-    console.log("[hisense_home] toast:", message);
+    console.log("[hi_home] toast:", message);
     htvShowToast(message);
   }
 
@@ -787,7 +787,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
     // 鼠标是 pointerdown+click，触摸是 pointerdown+touchstart+click，
     // 表现为同一条指令被执行多次。
     const onPress = (e) => {
-      console.log("[hisense_home] press event:", e.type, "on", el.getAttribute("aria-label") || el.className);
+      console.log("[hi_home] press event:", e.type, "on", el.getAttribute("aria-label") || el.className);
       activate();
       callback();
       setTimeout(deactivate, 120);
@@ -812,7 +812,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
   }
 
   _callService(domain, service, payload, entityId) {
-    console.log("[hisense_home] _callService domain=", domain, "service=", service, "payload=", payload, "entityId=", entityId, "hass ready=", !!this._hass);
+    console.log("[hi_home] _callService domain=", domain, "service=", service, "payload=", payload, "entityId=", entityId, "hass ready=", !!this._hass);
     if (!this._hass) {
       this._notifyOffline();
       return;
@@ -827,7 +827,7 @@ class HisenseHomeRemoteCard extends HTMLElement {
       ? entityId
       : null;
     if (offlineEntity) {
-      console.log("[hisense_home] 实体离线，跳过服务调用", offlineEntity);
+      console.log("[hi_home] 实体离线，跳过服务调用", offlineEntity);
       this._notifyOffline();
       return;
     }
@@ -847,16 +847,16 @@ class HisenseHomeRemoteCard extends HTMLElement {
 
 // add_extra_js_url 与 lovelace resources 可能各加载一次，重复 define 会抛
 // NotSupportedError 并让整套卡片注册回滚，这里做幂等保护。
-if (!customElements.get("hisense_home-remote")) {
-  customElements.define("hisense_home-remote", HisenseHomeRemoteCard);
+if (!customElements.get("hi_home-remote")) {
+  customElements.define("hi_home-remote", HiHomeRemoteCard);
 }
 
 window.customCards = window.customCards || [];
-if (!window.customCards.some((c) => c.type === "hisense_home-remote")) {
+if (!window.customCards.some((c) => c.type === "hi_home-remote")) {
   window.customCards.push({
-    type: "hisense_home-remote",
-    name: "HisenseHome 遥控器",
-    description: "Hisense Home 自定义遥控器卡片",
+    type: "hi_home-remote",
+    name: "HiHome 遥控器",
+    description: "HiHome 自定义遥控器卡片",
     preview: false,
   });
 }

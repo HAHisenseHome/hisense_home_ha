@@ -1,6 +1,6 @@
 """TV Control Remote platform.
 
-本模块实现了 hisense_home 集成的遥控器平台（Remote Platform）：
+本模块实现了 hi_home 集成的遥控器平台（Remote Platform）：
   - TVRemote：HA RemoteEntity 实体，对接 mqtt.TVMQTTClient，将连接状态映射
     为实体 available 属性，并对外提供 send_command 服务接口。
 
@@ -35,6 +35,7 @@ from .const import (
     DOMAIN,
     KEY_POWER,
     MQTT_RECONNECT_INTERVAL,
+    PENDING_DASHBOARD_DEVICES,
 )
 from .apps import AppListManager
 from .dashboard import (
@@ -280,6 +281,7 @@ class TVRemote(RemoteEntity):
         self,
         dashboard_id: str | None,
         view_path: str | None,
+        allow_dismissed: bool = True,
     ) -> tuple[str, str] | None:
         """无落地记录时探测目标仪表盘，决定「跳过」还是要继续写卡.
 
@@ -293,6 +295,11 @@ class TVRemote(RemoteEntity):
                                                     记 dismissed 后跳过；
           - 盘不存在                             → 首次绑定（或用户把盘删了），
                                                     返回 None 让调用方建盘写卡。
+
+        Args:
+            allow_dismissed: 是否允许把「盘和视图都在、但没有卡片」判成用户
+                删卡。刚绑定后首次加载传 False：此时卡片缺失通常是旧缓存被清
+                或上次写入未完，应当写卡；重启场景仍传 True 保持原语义。
 
         Returns:
             (url_path, state)：命中上述判定，按该状态落记录并结束本次写入；
@@ -323,7 +330,7 @@ class TVRemote(RemoteEntity):
                 if info[DASHBOARD_EXISTS] and info[VIEW_EXISTS]:
                     dismissed_url_path = url_path
 
-            if dismissed_url_path is not None:
+            if dismissed_url_path is not None and allow_dismissed:
                 _LOGGER.info(
                     "[Dashboard] 仪表盘 %s 的 %s 视图里已没有 %s 的卡片，"
                     "视为用户主动删除，不再补回（如需恢复请重新添加该设备）",
@@ -450,9 +457,24 @@ class TVRemote(RemoteEntity):
                 )
                 return
 
-            # 无记录：先探目标盘的真实状态，区分首次写入与用户已删卡
+            # 无记录：先探目标盘的真实状态，区分首次写入与用户已删卡。
+            # 刚绑定（配置流刚创建的条目）不允许按「用户已删卡」判定，否则
+            # 目标盘里因为清理旧版缓存而少了卡片时，会直接记 dismissed 永不写入。
+            pending_devices = self.hass.data.get(DOMAIN, {}).get(
+                PENDING_DASHBOARD_DEVICES
+            )
+            device_id = self._entry.data.get(CONF_DEVICE_ID)
+            fresh_bind = bool(pending_devices and device_id in pending_devices)
+            if fresh_bind:
+                pending_devices.discard(device_id)
+                _LOGGER.info(
+                    "[Dashboard] 新绑定首次加载（device=%s），不使用「用户已删卡」"
+                    "推断，按首次写入处理",
+                    device_id,
+                )
+
             probe = await self._async_probe_dashboard_target(
-                dashboard_id, view_path
+                dashboard_id, view_path, allow_dismissed=not fresh_bind
             )
             if probe is not None:
                 await _record_dashboard_result(*probe)

@@ -7,12 +7,12 @@
 DASHBOARD_VIEW_TITLE = "电视遥控"
 DASHBOARD_VIEW_PATH = "tv_remote"
 
-# 遥控器视图套用的主题名（定义在 <config>/themes/hisense_home.yaml）。
-DASHBOARD_THEME = "hisense_home"
+# 遥控器视图套用的主题名（定义在 <config>/themes/hi_home.yaml）。
+DASHBOARD_THEME = "hi_home"
 
 # 应用宫格视图套用的主题名：仅去掉圆角、边框和阴影，保留默认背景，
 # 避免图片本身有圆角时与卡片圆角形成「两个圆角」。
-DASHBOARD_APPS_THEME = "hisense_home-apps"
+DASHBOARD_APPS_THEME = "hi_home-apps"
 
 # 应用宫格默认视图（与遥控器视图分开，避免主题冲突）
 DASHBOARD_APPS_VIEW_TITLE = "电视应用"

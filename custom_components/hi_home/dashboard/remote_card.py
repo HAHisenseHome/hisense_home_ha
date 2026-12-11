@@ -905,13 +905,13 @@ def _is_remote_section(section: dict, entity_id: str) -> bool:
     识别条件：
       1. section 中包含该 entity_id；
       2. section 中包含本集成遥控器特有的指令（如 KEY_OK 或 remote.turn_off），
-         或是新版自定义卡片 "custom:hisense_home-remote"。
+         或是新版自定义卡片 "custom:hi_home-remote"。
     这样可以避免误删用户手动添加的同名实体卡片。
     """
     section_str = str(section)
     if entity_id not in section_str:
         return False
-    if "custom:hisense_home-remote" in section_str:
+    if "custom:hi_home-remote" in section_str:
         return True
     remote_markers = ("KEY_OK", "remote.turn_off", "KEY_VOLUMEUP", "KEY_VOLUMEDOWN")
     return any(marker in section_str for marker in remote_markers)
@@ -940,11 +940,11 @@ def _build_custom_remote_section(
 ) -> dict:
     """构建使用自定义前端卡片的遥控器 section。
 
-    该 section 只包含一个 custom:hisense_home-remote 卡片，由集成自带的
-    frontend/hisense_home.js 渲染，支持自定义按压反馈、应用列表和更紧凑的布局。
+    该 section 只包含一个 custom:hi_home-remote 卡片，由集成自带的
+    frontend/hi_home.js 渲染，支持自定义按压反馈、应用列表和更紧凑的布局。
     """
     card: dict = {
-        "type": "custom:hisense_home-remote",
+        "type": "custom:hi_home-remote",
         "entity": entity_id,
     }
     if media_player_entity_id:
@@ -963,7 +963,7 @@ async def async_patch_remote_card_media_player(
     media_player_entity_id: str,
     remote_entity_id: str | None = None,
 ) -> bool:
-    """为已存在的 custom:hisense_home-remote 卡片补写 media_player 字段.
+    """为已存在的 custom:hi_home-remote 卡片补写 media_player 字段.
 
     remote 实体创建时 media_player 实体尚未就绪，所以卡片配置里可能只写了
     entity。本函数在 media_player 实体加载后被调用，把 media_player 实体 ID
@@ -1012,7 +1012,7 @@ async def async_patch_remote_card_media_player(
                 for card in section.get("cards", []):
                     if (
                         isinstance(card, dict)
-                        and card.get("type") == "custom:hisense_home-remote"
+                        and card.get("type") == "custom:hi_home-remote"
                         and card.get("entity") == remote_entity_id
                         and card.get("media_player") != media_player_entity_id
                     ):

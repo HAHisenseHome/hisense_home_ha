@@ -2,7 +2,7 @@
 
 职责（只做应用列表这一件事，不持有 HA 实体）：
   - 向电视发布 getapps 请求，接收电视回推的 apps 列表并缓存；
-  - 把 base64 PNG 图标落盘到 <config>/www/hisense_home/apps/，
+  - 把 base64 PNG 图标落盘到 <config>/www/hi_home/apps/，
     供 Lovelace 卡片用 /local/ URL 引用（图标不进实体属性，避免状态体积爆炸）；
   - 应用列表变化时通知订阅者（media_player 实体、仪表盘写入逻辑）；
   - 把"应用名 / 包名"统一解析成 launchapp 的 (type, id)。
@@ -25,7 +25,7 @@
   不通知订阅者，因此不会重复写实体状态与仪表盘。
 
 失败回退：
-  每次拿到有效列表都会把结果写进 <config>/.storage/hisense_home.apps.<设备>，
+  每次拿到有效列表都会把结果写进 <config>/.storage/hi_home.apps.<设备>，
   HA 启动时先加载这份缓存。因此电视关机、MQTT 未连通、或回推了空列表
   （视为"本次未获取成功"）时，实体 source_list 与仪表盘应用宫格仍然展示
   最后一次成功的数据，而不是退回"尚未上报应用列表"占位。
@@ -108,7 +108,7 @@ class AppListManager:
         # 当前列表是否来自本地缓存（尚未拿到电视本次回推），仅用于日志与实体属性
         self._from_cache = False
 
-        # 本地缓存：<config>/.storage/hisense_home.apps.<device_id>
+        # 本地缓存：<config>/.storage/hi_home.apps.<device_id>
         # 获取失败（电视关机 / MQTT 未连 / 回推空列表）时用它兜底
         self._cache_store: Store[dict] = Store(
             hass,
@@ -117,7 +117,7 @@ class AppListManager:
         )
 
         # 本管理器写过的图标文件名。卸载应用后的图标清理只动这些文件，
-        # 避免多台电视共用 www/hisense_home/apps 时互相删掉对方的图标。
+        # 避免多台电视共用 www/hi_home/apps 时互相删掉对方的图标。
         self._written_icons: set[str] = set()
 
         # 由 TVRemote 在创建 MQTT 客户端后注入，管理器自身不建连接
@@ -126,7 +126,7 @@ class AppListManager:
         # 订阅者：应用列表变化时逐个回调（同步、无参）
         self._listeners: list[Callable[[], None]] = []
 
-        # 图标落盘目录：<config>/www/hisense_home/apps
+        # 图标落盘目录：<config>/www/hi_home/apps
         self._icon_dir = Path(hass.config.path("www")) / APP_ICON_DIR
 
         # 一次 getapps 请求对应一个 Event，电视回推时 set
@@ -573,7 +573,7 @@ class AppListManager:
         """删除已卸载应用遗留的图标文件.
 
         只处理本管理器写过的文件（见 _written_icons），多台电视共用同一个
-        www/hisense_home/apps 目录时不会误删其它电视的图标。
+        www/hi_home/apps 目录时不会误删其它电视的图标。
         写失败/删失败只记日志，不影响应用列表本身。
         """
         valid = {_icon_filename(app["package"]) for app in apps}

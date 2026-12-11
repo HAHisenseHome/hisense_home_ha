@@ -1,6 +1,6 @@
 {
-  "domain": "hisense_home",
-  "name": "Hisense Home",
+  "domain": "hi_home",
+  "name": "HiHome",
   "categories": [
     "media_entertainment.tv_streaming",
     "buttons_remotes"

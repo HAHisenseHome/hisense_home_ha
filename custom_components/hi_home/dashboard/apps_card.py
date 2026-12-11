@@ -352,7 +352,7 @@ async def _async_delete_apps_from_dashboard(
 # 应用宫格 section 的实体归属标记：写在 markdown 注释里（前端不渲染）。
 # 占位 section 没有任何卡片动作，只能靠这个标记被 _is_apps_section 认出来，
 # 否则应用列表到手后会被当成新 section 追加，占位提示永远留在页面上。
-APPS_SECTION_MARKER = "hisense_home:apps:"
+APPS_SECTION_MARKER = "hi_home:apps:"
 
 # 旧版本占位 section 的识别文案（早期写占位时没带实体标记）
 _LEGACY_PLACEHOLDER_TEXT = "电视尚未上报应用列表"
@@ -382,7 +382,7 @@ def _build_apps_section(media_entity_id: str, apps: list[dict]) -> dict:
     """构建应用宫格 section.
 
     布局：sections 视图下的普通 section，内部放一张 grid card（columns=4）。
-      - 电视回推了图标（已落盘到 <config>/www/hisense_home/apps）→
+      - 电视回推了图标（已落盘到 <config>/www/hi_home/apps）→
         用 picture-entity 卡片展示图标 + 应用名；
       - 没有图标 → 退回 button 卡片（mdi:application + 应用名）。
     两种卡片的 tap_action 都调 media_player.play_media 启动对应应用。
@@ -409,7 +409,7 @@ def _build_apps_section(media_entity_id: str, apps: list[dict]) -> dict:
                         f"<!-- {APPS_SECTION_MARKER}{media_entity_id} "
                         "media_player.play_media -->\n"
                         "电视尚未上报应用列表。请确认 HomeLink 已运行，"
-                        "或调用 `hisense_home.refresh_apps` 重新获取。"
+                        "或调用 `hi_home.refresh_apps` 重新获取。"
                     ),
                 }
             ],
@@ -444,7 +444,7 @@ def _build_apps_section(media_entity_id: str, apps: list[dict]) -> dict:
                 "tap_action": tap_action,
                 # 卡片级主题：去掉 picture-entity 的边框、圆角和阴影，
                 # 避免图标自带圆角与卡片圆角重叠成「两个圆角」。
-                "theme": "hisense_home-apps",
+                "theme": "hi_home-apps",
             })
         else:
             app_cards.append({
@@ -463,7 +463,7 @@ def _build_apps_section(media_entity_id: str, apps: list[dict]) -> dict:
         "icon": "mdi:blank",
         "name": "",
         "show_name": False,
-        "theme": "hisense_home-blank",
+        "theme": "hi_home-blank",
         "tap_action": {"action": "none"},
     }
     rows = []
@@ -479,8 +479,8 @@ def _build_apps_section(media_entity_id: str, apps: list[dict]) -> dict:
     return {
         "title": "应用",
         # section 级主题：让应用宫格内的 horizontal-stack/vertical-stack
-        # 继承 hisense_home-apps 的间距变量（stack 卡片自身不处理卡片级 theme）。
-        "theme": "hisense_home-apps",
+        # 继承 hi_home-apps 的间距变量（stack 卡片自身不处理卡片级 theme）。
+        "theme": "hi_home-apps",
         "cards": [
             {
                 "type": "vertical-stack",

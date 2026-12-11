@@ -1,10 +1,10 @@
 {
-  "title": "Hisense Home",
+  "title": "HiHome",
   "config": {
     "step": {
       "select_device": {
         "title": "Select TV",
-        "description": "Multiple TVs that support HisenseHome were discovered automatically. Select the device you want to add.{bound_section}",
+        "description": "Multiple TVs that support HiHome were discovered automatically. Select the device you want to add.{bound_section}",
         "data": {
           "device": "TV"
         }
@@ -25,29 +25,32 @@
       },
       "dashboard": {
         "title": "Select dashboard",
-        "description": "Choose where to place the remote card:\n\n- **{own_action}**: {own_hint}.\n- **Another dashboard**: the card is written to that dashboard's first view, and a view is created when there is none.\n- **Skip**: only bind the TV, without adding a card.",
+        "description": "Choose where to place the remote card:\n\n- **{own_action}**: {own_hint}.\n- **Another dashboard**: written to that dashboard's first tab, and a tab is created automatically when there is none.\n- **Skip**: bind the TV only, without adding a card.",
         "data": {
           "dashboard_choice": "\u200b"
         }
       }
     },
     "error": {
-      "invalid_pin": "The PIN is incorrect. Please try again.",
+      "invalid_pin": "The PIN is incorrect. Please enter it again.",
       "already_bound": "This TV is already bound. Remove the existing entry first if you want to bind it again.",
-      "cannot_connect": "Cannot connect to the HomeAssistant service on this IP. Make sure the IP address is correct and the service is running on the TV."
+      "cannot_connect": "Cannot connect to the HiHome service on this IP. Make sure the IP address is correct and the service is running on the TV.",
+      "device_id_unavailable": "Connected to this IP, but the TV did not return a device identifier. Make sure the TV and Home Assistant are on the same local network, then try again."
     },
     "abort": {
-      "already_in_progress": "There is already an unfinished setup flow. Go to Settings → Devices & services and click the \"Configuring\" card to finish or cancel it; if no such card is shown, restart Home Assistant to clear the stale flow and try again.",
+      "already_in_progress": "An unfinished flow for adding HiHome already exists. Go back to Settings → Devices & services, click the \"Configuring\" card to continue or cancel; if the card is not found, restart Home Assistant to clear the leftover flow and try again.",
       "already_configured": "This device is already configured.",
-      "no_mdns_response": "No TV that supports Home Assistant was discovered.",
-      "scan_failed": "Automatic discovery is not available, so the scan could not start. Make sure the network discovery service in Home Assistant works and that the related ports are not occupied or blocked.",
-      "invalid_discovery": "Could not obtain the IP address or device ID from the TV's broadcast.",
-      "not_supported": "Connection failed. Please try again later."
+      "no_mdns_response": "No available HiHome TV was discovered within 5 seconds. Make sure the TV is powered on and the HiHome service is enabled.",
+      "scan_failed": "Automatic discovery is unavailable, so the scan cannot start. Make sure the network discovery service in Home Assistant works and the related ports are not occupied or blocked.",
+      "invalid_discovery": "Could not obtain the IP address or device identifier from the TV's broadcast information.",
+      "not_supported": "This TV does not provide the HiHome service on the broadcast port.",
+      "device_updated": "Device bound: {name} was already bound, and its address has been updated to {host}. Reconnecting.",
+      "device_already_bound": "Device bound: {name} is already bound at {host}, so there is no need to add it again."
     }
   },
   "services": {
     "send_command": {
-      "name": "Send command",
+      "name": "Send key",
       "description": "Send a key command to the selected TV.",
       "fields": {
         "device_id": {
@@ -55,7 +58,7 @@
           "description": "device_id or entity_id of the target TV (available from the states page or the logs)."
         },
         "command": {
-          "name": "Command",
+          "name": "Key",
           "description": "Key name, such as KEY_OK, KEY_POWER."
         }
       }
@@ -76,7 +79,7 @@
     },
     "refresh_apps": {
       "name": "Refresh app list",
-      "description": "Request the app list from the TV again and update the app grid on the dashboard.",
+      "description": "Request the app list from the TV again, and update the app grid on the dashboard.",
       "fields": {
         "device_id": {
           "name": "TV",

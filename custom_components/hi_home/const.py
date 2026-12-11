@@ -1,7 +1,7 @@
 """全局常量定义."""
 
 # 集成域
-DOMAIN = "hisense_home"
+DOMAIN = "hi_home"
 
 # Config Flow 配置项
 CONF_DEVICE_ID = "device_id"
@@ -20,6 +20,10 @@ CONF_DASHBOARD_ID = "dashboard_id"
 CONF_VIEW_PATH = "view_path"
 CONF_NEW_VIEW_TITLE = "new_view_title"
 CONF_NEW_VIEW_PATH = "new_view_path"
+
+# 内存态标记：刚由配置流创建的条目，其「首次加载」不代表用户删过卡片。
+# 存的是 device_id 集合，remote 实体首次写卡时消费一次，HA 重启即失效。
+PENDING_DASHBOARD_DEVICES = "_pending_dashboard_devices"
 
 # 遥控器卡片样式（native=原生按钮卡片；universal-remote-card=社区卡片）
 CONF_CARD_STYLE = "card_style"
@@ -114,13 +118,13 @@ APP_LIST_ATTEMPTS = 3
 # 列表内容未变化时不会写实体状态、也不会重写仪表盘，因此开销仅是一次往返。
 APP_LIST_POLL_INTERVAL = 60
 
-# 应用图标落盘位置：<config>/www/hisense_home/apps，前端经 /local/ 引用
-APP_ICON_DIR = "hisense_home/apps"
-APP_ICON_URL_PREFIX = "/local/hisense_home/apps"
+# 应用图标落盘位置：<config>/www/hi_home/apps，前端经 /local/ 引用
+APP_ICON_DIR = "hi_home/apps"
+APP_ICON_URL_PREFIX = "/local/hi_home/apps"
 
-# 遥控器圆盘图片资源落盘位置：<config>/www/hisense_home/remote
-REMOTE_IMAGE_DIR = "hisense_home/remote"
-REMOTE_IMAGE_URL_PREFIX = "/local/hisense_home/remote"
+# 遥控器圆盘图片资源落盘位置：<config>/www/hi_home/remote
+REMOTE_IMAGE_DIR = "hi_home/remote"
+REMOTE_IMAGE_URL_PREFIX = "/local/hi_home/remote"
 REMOTE_IMAGE_NORMAL = "control_normal.png"
 REMOTE_IMAGE_UP = "control_up.png"
 REMOTE_IMAGE_DOWN = "control_down.png"
@@ -176,11 +180,11 @@ REMOTE_IMAGES = (
     REMOTE_IMAGE_VOLUME_PLUS,
 )
 
-# 应用列表本地缓存：<config>/.storage/hisense_home.apps.<device_id>
+# 应用列表本地缓存：<config>/.storage/hi_home.apps.<device_id>
 # 电视关机 / MQTT 未连通 / 回推空列表时，用这份"最后一次成功数据"渲染实体与
 # 仪表盘应用宫格，避免重启 HA 后宫格退回"电视尚未上报应用列表"占位。
 APP_CACHE_STORAGE_VERSION = 1
-APP_CACHE_STORAGE_KEY = "hisense_home.apps"
+APP_CACHE_STORAGE_KEY = "hi_home.apps"
 
 # 启动应用类型（本期不支持深链，只下发包名）
 APP_LAUNCH_TYPE_AUTO = "auto"

@@ -28,6 +28,7 @@ from .const import (
     MQTT_CREDENTIAL_USER_SALT,
     MQTT_CREDENTIAL_USERNAME_PREFIX,
     MQTT_PORT,
+    PENDING_DASHBOARD_DEVICES,
 )
 from .dashboard import (
     DASHBOARD_NEW_ID,
@@ -256,7 +257,7 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         else:
             context_section = self._manual_ip_context or (
-                "已发现电视，但无法连接 HisenseHome 服务，"
+                "已发现电视，但无法连接 HiHome 服务，"
                 "请确认电视端已开启该服务。\n\n"
             )
 
@@ -561,6 +562,14 @@ class TVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # 绑定完成后清掉同一设备残留的发现流程（典型场景：发现卡片停在 PIN 页时
         # 用户改走「添加条目」），否则「已发现」里会继续显示这台已经绑好的电视。
         self._async_abort_stale_discovery_flows()
+        if add_to_dashboard:
+            # 刚绑定的首次加载要写卡：此时目标盘和视图可能都在、只是卡片不在
+            # （典型场景是清理旧组件缓存时删了卡片），若不区分来源，探测逻辑会
+            # 判成「用户主动删卡」并永久跳过。这里把设备号放进内存集合，由
+            # remote 实体首次加载时消费一次；HA 重启后即失效，不影响原判定。
+            self.hass.data.setdefault(DOMAIN, {}).setdefault(
+                PENDING_DASHBOARD_DEVICES, set()
+            ).add(self._device_id)
         # 「新建独立仪表盘」：写入时会先建盘，再按固定视图路径 remote 放卡片
         is_new_dashboard = self._dashboard_id == DASHBOARD_NEW_ID
         return self.async_create_entry(

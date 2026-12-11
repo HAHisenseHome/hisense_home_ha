@@ -121,7 +121,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:
-    """注册集成自带的前端 JS 资源，让 Lovelace 能加载 custom:hisense_home-remote 卡片.
+    """注册集成自带的前端 JS 资源，让 Lovelace 能加载 custom:hi_home-remote 卡片.
 
     HA 2026 推荐通过 Lovelace resources 注册 JS 模块（res_type=module），
     同时保留 add_extra_js_url 作为兜底；manifest.json 需要声明 frontend/http 依赖。
@@ -134,22 +134,22 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         _LOGGER.warning("[Frontend] 前端资源目录不存在: %s", frontend_dir)
         return
 
-    # 用文件内容哈希做版本号，避免浏览器缓存旧的 hisense_home.js，
+    # 用文件内容哈希做版本号，避免浏览器缓存旧的 hi_home.js，
     # 导致升级后页面仍是旧样式（表现为"改了没变化"）。
-    js_path = frontend_dir / "hisense_home.js"
+    js_path = frontend_dir / "hi_home.js"
     try:
         version = await hass.async_add_executor_job(
             lambda: hashlib.sha256(js_path.read_bytes()).hexdigest()[:10]
         )
     except OSError:
         version = "0"
-    _LOGGER.debug("[Frontend] hisense_home.js 版本 %s", version)
+    _LOGGER.debug("[Frontend] hi_home.js 版本 %s", version)
 
-    url = f"/hisense_home_static/hisense_home.js?v={version}"
+    url = f"/hi_home_static/hi_home.js?v={version}"
 
     try:
         await hass.http.async_register_static_paths(
-            [StaticPathConfig("/hisense_home_static", str(frontend_dir), False)]
+            [StaticPathConfig("/hi_home_static", str(frontend_dir), False)]
         )
     except Exception as exc:  # noqa: BLE001
         _LOGGER.warning("[Frontend] 注册静态路径失败: %s", exc)
@@ -200,7 +200,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
             existing = [
                 r
                 for r in resources.async_items()
-                if r["url"].startswith("/hisense_home_static/")
+                if r["url"].startswith("/hi_home_static/")
             ]
             kept = False
             removed = 0
@@ -215,7 +215,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
                     {"res_type": "module", "url": url}
                 )
             _LOGGER.info(
-                "[Frontend] hisense_home.js 前端资源就绪，版本 %s（清理重复/过期 %s 条）",
+                "[Frontend] hi_home.js 前端资源就绪，版本 %s（清理重复/过期 %s 条）",
                 version,
                 removed,
             )
@@ -417,5 +417,5 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data.setdefault(CONF_PORT, MQTT_PORT)
 
     hass.config_entries.async_update_entry(entry, data=data, version=5)
-    _LOGGER.info("Migrated hisense_home config entry %s to version 5", entry.entry_id)
+    _LOGGER.info("Migrated hi_home config entry %s to version 5", entry.entry_id)
     return True

@@ -1,4 +1,4 @@
-# Hisense Home (hisense_home)
+# HiHome (hi_home)
 
 Home Assistant custom integration for TVs running the HomeLink service: automatic LAN discovery, PIN-based pairing, MQTT over TLS remote control, app launcher, and one-click remote card setup on your dashboard.
 
@@ -25,18 +25,18 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 
 1. 打开 HACS → 右上角菜单（⋮）→ **自定义仓库 / Custom repositories**
 2. 仓库地址填入 `https://github.com/HAHisenseHome/hisense_home_ha`，类别选择 **集成 / Integration**
-3. 添加后在 HACS 中搜索 **Hisense** 安装
+3. 添加后在 HACS 中搜索 **HiHome** 安装
 4. 重启 Home Assistant
 
 ### 方式二：手动安装
 
 1. 在本仓库 Releases 页面下载最新版本
-2. 将 `custom_components/hisense_home` 整个文件夹放入你的 `config/custom_components/` 目录
+2. 将 `custom_components/hi_home` 整个文件夹放入你的 `config/custom_components/` 目录
 3. 重启 Home Assistant
 
 ## 配置使用
 
-1. 设置 → 设备与服务 → 添加集成 → 搜索 **Hisense Home**
+1. 设置 → 设备与服务 → 添加集成 → 搜索 **HiHome**
 2. 等待自动扫描（约 5 秒），在列表中选中要添加的电视
 3. 在电视端打开「Hi投屏」应用，选择 **HomeAssistant** 卡片，查看 PIN 码并填入表单
 4. 选择遥控器卡片的放置位置：**新建独立仪表盘**（默认，为这台电视创建专属盘）、**其他仪表盘**（写入其第一个标签页）、或**跳过**
@@ -52,11 +52,11 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 | 发现到设备但提示不可用 | 该设备广播的端口没有在监听，可用 `nc -zv <电视IP> 37771` 验证；全部设备都不可达时会转入手动输入 IP |
 | PIN 码验证失败 | 回到电视端「Hi投屏」应用，选择 HomeAssistant 卡片重新查看 PIN 码后再试 |
 | 该电视已绑定、无法再次添加 | 已绑定的电视不会出现在可选列表里（会转入手动输入 IP 表单并列出已绑定设备）；如需重新绑定，先在「设置 → 设备与服务」删除该条目 |
-| 应用列表为空或应用宫格不刷新 | 确认 MQTT 已连接；在开发者工具中调用 `hisense_home.refresh_apps` 手动刷新。若电视离线，会展示上一次成功获取的缓存列表，电视恢复后自动切回实时数据 |
+| 应用列表为空或应用宫格不刷新 | 确认 MQTT 已连接；在开发者工具中调用 `hi_home.refresh_apps` 手动刷新。若电视离线，会展示上一次成功获取的缓存列表，电视恢复后自动切回实时数据 |
 
 ## 服务说明
 
-### `hisense_home.send_command`
+### `hi_home.send_command`
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
@@ -65,14 +65,14 @@ Home Assistant custom integration for TVs running the HomeLink service: automati
 
 支持的按键：`KEY_POWER`、`KEY_HOME`、`KEY_MENU`、`KEY_BACK`（返回）、`KEY_RETURNS`、`KEY_JUBAO`、`KEY_VOLUMEDOWN`、`KEY_VOLUMEUP`、`KEY_MUTE`、`KEY_UP`、`KEY_DOWN`、`KEY_LEFT`、`KEY_RIGHT`、`KEY_OK`、`KEY_SOURCE`、`KEY_AV`
 
-### `hisense_home.launch_app`
+### `hi_home.launch_app`
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `device_id` | 是 | 目标电视的 device_id 或 entity_id |
 | `app_id` | 是 | 应用名（如爱奇艺）或包名（`com.qiyi.video`） |
 
-### `hisense_home.refresh_apps`
+### `hi_home.refresh_apps`
 
 仅需 `device_id`（目标电视的 device_id 或 entity_id），重新拉取应用列表并刷新仪表盘中的应用宫格。
 

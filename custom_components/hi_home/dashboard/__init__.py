@@ -1,4 +1,4 @@
-"""自动为 Hisense Home 设备创建默认 Lovelace 遥控器视图.
+"""自动为 HiHome 设备创建默认 Lovelace 遥控器视图.
 
 绑定成功后，可在用户选择的 storage 仪表盘视图中添加一个遥控器 section，
 避免用户手动复制 YAML。是否添加、添加到哪个仪表盘/视图由 config_flow 中的

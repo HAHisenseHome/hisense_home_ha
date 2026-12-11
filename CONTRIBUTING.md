@@ -7,7 +7,7 @@
 ## 1. 仓库结构与硬性约定
 
 ```
-custom_components/hisense_home/
+custom_components/hi_home/
 ├── manifest.json          # 必须：domain/name 在最前，其余键按字母序
 ├── strings.json           # 英文基准（唯一文案源）
 ├── translations/
@@ -38,7 +38,7 @@ LICENSE                    # 必须是 OSI 认可、GitHub 可识别的许可证
 # 1) manifest 合法性 + 键顺序
 python3 -c "
 import json
-m=json.load(open('custom_components/hisense_home/manifest.json'))
+m=json.load(open('custom_components/hi_home/manifest.json'))
 k=list(m.keys())
 print('JSON OK, domain/name first:', k[0]=='domain' and k[1]=='name')
 print('rest alphabetical:', k[2:]==sorted(k[2:]))
@@ -46,7 +46,7 @@ print('version:', m['version'])
 "
 
 # 2) 语法
-python3 -m py_compile custom_components/hisense_home/__init__.py
+python3 -m py_compile custom_components/hi_home/__init__.py
 
 # 3) 三份翻译文件 key 路径、占位符、HTML 三重一致
 python3 -c "
@@ -61,9 +61,9 @@ def leaves(d,p=''):
     for k,v in d.items():
         o.update(leaves(v,p+'/'+k) if isinstance(v,dict) else {p+'/'+k:v})
     return o
-fs=['custom_components/hisense_home/strings.json',
-    'custom_components/hisense_home/translations/en.json',
-    'custom_components/hisense_home/translations/zh-Hans.json']
+fs=['custom_components/hi_home/strings.json',
+    'custom_components/hi_home/translations/en.json',
+    'custom_components/hi_home/translations/zh-Hans.json']
 ds=[json.load(open(f,encoding='utf-8')) for f in fs]
 base=paths(ds[0])
 for f,d in zip(fs,ds):
@@ -82,7 +82,7 @@ print('en == strings:', ds[0]==ds[1])
 
 ### 3.1 常规发版（每次更新都走一遍）
 
-1. 修改 `custom_components/hisense_home/manifest.json` 的 `version`（如 `1.0.0` → `1.0.1`）
+1. 修改 `custom_components/hi_home/manifest.json` 的 `version`（如 `1.0.0` → `1.0.1`）
 2. 提交并推送 `main`
 3. 等两个 workflow 变绿：
    - `HACS Action`（`.github/workflows/hacs.yml`）
@@ -100,7 +100,7 @@ Releases → **Draft a new release**：
 |---|---|
 | Choose a tag | 输入与 manifest 一致的版本（`1.0.0` 或 `v1.0.0`），选 **Create new tag ... on publish** |
 | Target | `main` |
-| Release title | `Hisense Home <version>` |
+| Release title | `HiHome <version>` |
 | Previous tag / Generate release notes | 保持 `Auto`，首次发版不用点生成 |
 | Description | 见下方模板 |
 | Attach binaries | 留空（HACS 直接从 tag 源码取 `custom_components/`） |
@@ -110,7 +110,7 @@ Releases → **Draft a new release**：
 Release notes 模板：
 
 ```markdown
-## Hisense Home <version>
+## HiHome <version>
 
 ### Highlights
 - ...
@@ -128,7 +128,7 @@ HACS -> Custom repositories -> `https://github.com/HAHisenseHome/hisense_home_ha
 ```bash
 git fetch origin --tags --quiet
 git ls-remote --tags origin                      # 应出现 refs/tags/<version>
-git show <version>:custom_components/hisense_home/manifest.json | grep version
+git show <version>:custom_components/hi_home/manifest.json | grep version
 ```
 
 三条必须一致：远端 tag 存在、tag 指向最新提交、tag 内 `version` 与 tag 名对应。
@@ -146,7 +146,7 @@ git show <version>:custom_components/hisense_home/manifest.json | grep version
 前置：仓库 public、未 archived、Issues 开启、Description 已填、Topics 非空、两个 Action 绿、已发 Release。
 
 1. 用**个人 GitHub 账号** fork `hacs/default`（组织账号提交的 PR 会被直接关闭）
-2. 从 `master` 新建分支，例如 `add-hisense-home`
+2. 从 `master` 新建分支，例如 `add-hi-home`
 3. 编辑根目录 `integration` 文件，按**字母序**插入：
    ```json
    "HAHisenseHome/hisense_home_ha",
@@ -158,7 +158,7 @@ git show <version>:custom_components/hisense_home/manifest.json | grep version
 ## Adding a new default integration
 
 - Repository: https://github.com/HAHisenseHome/hisense_home_ha
-- Integration: Hisense Home (`hisense_home`)
+- Integration: HiHome (`hi_home`)
 - Category: Integration
 - Latest release: https://github.com/HAHisenseHome/hisense_home_ha/releases/tag/1.0.0
 - HACS Action: https://github.com/HAHisenseHome/hisense_home_ha/actions/workflows/hacs.yml

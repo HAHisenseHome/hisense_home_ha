@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# HisenseHome 集成 · 服务元数据定义 (services.yaml) --调试工具使用该文件
+# HiHome 集成 · 服务元数据定义 (services.yaml) --调试工具使用该文件
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # 【文件作用】
@@ -28,13 +28,13 @@
 #
 # 【当前状态】
 #   · 本文件 YAML 内容会在"开发者工具 → 动作"页面下展示为三项：
-#     hisense_home.send_command / launch_app / refresh_apps。
+#     hi_home.send_command / launch_app / refresh_apps。
 #   · 字段校验已在 __init__.py 的 async_register 传入 schema（以 Python 侧为准），
 #     这里只负责 UI 展示的文案与选择器。
 # ─────────────────────────────────────────────────────────────────────────────
 
 # 顶层 key:服务名。需与 hass.services.async_register 的第二参数对齐。
-# 完整服务 ID 在前端呈现为 "hisense_home.send_command"。
+# 完整服务 ID 在前端呈现为 "hi_home.send_command"。
 send_command:
   # 服务的展示名:显示在"开发者工具 → 动作"页面顶部 + 文档页 H1
   name: Send Command to TV
