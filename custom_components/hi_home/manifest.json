@@ -16,7 +16,6 @@
   ],
   "documentation": "https://github.com/HAHisenseHome/hisense_home_ha",
   "iot_class": "assumed_state",
-  "version": "0.9.9",
   "issue_tracker": "https://github.com/HAHisenseHome/hisense_home_ha/issues",
   "requirements": [
     "aiomqtt>=2.0.0"
